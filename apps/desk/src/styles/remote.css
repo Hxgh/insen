@@ -10,22 +10,22 @@ svg.handset {
 }
 
 .handset .body { fill: var(--remote-body); stroke: var(--remote-edge); stroke-width: 2; }
-.handset .nfc { fill: var(--ink); opacity: .56; pointer-events: none; }
+.handset .nfc { fill: var(--kit-text); opacity: .56; pointer-events: none; }
 .handset .nfc path { fill: none; stroke: var(--remote-body); stroke-width: 1.6; }
-.handset .wordmark { stroke: var(--ink); stroke-width: 3; opacity: .56; pointer-events: none; }
+.handset .wordmark { stroke: var(--kit-text); stroke-width: 3; opacity: .56; pointer-events: none; }
 .handset [data-key] { cursor: pointer; outline: 0; }
 .handset .pad, .handset .cap { fill: var(--remote-key); }
 .handset .cap {
   pointer-events: all;
   stroke-width: 2.5;
 }
-.handset .legend { stroke: var(--white); stroke-width: 2.6; pointer-events: none; }
-.handset.pro .top .cap { fill: var(--remote-body); stroke: var(--ink); }
-.handset.pro .top .legend { stroke: var(--ink); }
+.handset .legend { stroke: var(--remote-legend); stroke-width: 2.6; pointer-events: none; }
+.handset.pro .top .cap { fill: var(--remote-body); stroke: var(--kit-text); }
+.handset.pro .top .legend { stroke: var(--kit-text); }
 .handset [data-key="tv"] .legend { stroke-width: 2; }
 .handset .center .cap { stroke: var(--remote-body); }
 .handset .direction .legend { stroke-width: 4.5; opacity: .55; }
 .handset .indicator { pointer-events: none; fill: none; stroke: none; stroke-width: 2; }
-.handset [aria-pressed="true"] .indicator { stroke: var(--ink); }
-.handset .center[aria-pressed="true"] .indicator { stroke: var(--white); }
+.handset [aria-pressed="true"] .indicator { stroke: var(--kit-text); }
+.handset .center[aria-pressed="true"] .indicator { stroke: var(--remote-legend); }
 .handset .down .indicator { stroke-width: 4; }

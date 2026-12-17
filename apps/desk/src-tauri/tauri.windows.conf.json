@@ -9,8 +9,7 @@
       "minHeight": 460,
       "maximizable": true,
       "center": true,
-      "decorations": false,
-      "shadow": true
+      "decorations": false
     }]
   },
   "bundle": { "icon": ["icons/icon.ico"] }

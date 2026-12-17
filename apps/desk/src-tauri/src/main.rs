@@ -4,6 +4,7 @@
 mod driver;
 #[allow(dead_code)]
 mod kit {
+    pub mod lifecycle;
     pub mod macos;
     pub mod updater;
     pub mod window;
@@ -19,8 +20,94 @@ mod windows;
 #[cfg(target_os = "macos")]
 use insen_core::{CoreCommand, CoreStatus, config::default_dir, ipc};
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::Mutex};
-use tauri::{LogicalPosition, LogicalSize, Manager, Position, Size, WindowEvent};
+use std::{
+    path::PathBuf,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, WindowEvent};
+
+const SINGLE_INSTANCE_MAGIC: &str = "insen-settings-focus";
+
+fn instance_port_file() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("io.insen.settings")
+            .join("settings-instance.port");
+    }
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(local)
+            .join("io.insen.settings")
+            .join("settings-instance.port");
+    }
+    std::env::temp_dir().join("io.insen.settings.port")
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+struct DeskPrefs {
+    header: String,
+}
+
+impl Default for DeskPrefs {
+    fn default() -> Self {
+        Self {
+            header: "standard".to_owned(),
+        }
+    }
+}
+
+fn normalize_header(raw: &str) -> &'static str {
+    if raw == "compact" {
+        "compact"
+    } else {
+        "standard"
+    }
+}
+
+struct DeskPrefsState {
+    path: PathBuf,
+    prefs: Mutex<DeskPrefs>,
+}
+
+impl DeskPrefsState {
+    fn new(path: PathBuf) -> Self {
+        let mut prefs = std::fs::read(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<DeskPrefs>(&raw).ok())
+            .unwrap_or_default();
+        prefs.header = normalize_header(&prefs.header).to_owned();
+        Self {
+            path,
+            prefs: Mutex::new(prefs),
+        }
+    }
+
+    fn header(&self) -> String {
+        self.prefs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .header
+            .clone()
+    }
+
+    fn set_header(&self, style: &str) -> String {
+        let normalized = normalize_header(style).to_owned();
+        let snapshot = {
+            let mut guard = self.prefs.lock().unwrap_or_else(|e| e.into_inner());
+            guard.header = normalized.clone();
+            guard.clone()
+        };
+        save_json(&self.path, &snapshot);
+        normalized
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 struct WindowBounds {
@@ -31,10 +118,22 @@ struct WindowBounds {
     maximized: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+struct WindowSizeSnapshot {
+    width: u32,
+    height: u32,
+    default_width: u32,
+    default_height: u32,
+    maximized: bool,
+    is_default: bool,
+}
+
 struct WindowGeometry {
     bounds_path: PathBuf,
+    default_size: (u32, u32),
     min_size: (u32, u32),
     max_size: (u32, u32),
+    ready: AtomicBool,
     bounds: Mutex<WindowBounds>,
 }
 
@@ -62,8 +161,10 @@ impl WindowGeometry {
         }
         Self {
             bounds_path,
+            default_size,
             min_size,
             max_size,
+            ready: AtomicBool::new(false),
             bounds: Mutex::new(initial),
         }
     }
@@ -76,39 +177,37 @@ impl WindowGeometry {
             .into_iter()
             .map(monitor_to_work_rect)
             .collect();
-        let fallback_work = window
+        let primary_work = window
             .primary_monitor()
             .ok()
             .flatten()
-            .map(monitor_to_work_rect)
-            .or_else(|| monitors.first().copied())
-            .unwrap_or(kit::window::Rect {
-                x: 0,
-                y: 0,
-                width: 1440,
-                height: 900,
-            });
+            .map(monitor_to_work_rect);
+        kit::window::compute_restore(
+            kit::window::Bounds {
+                x: saved.x,
+                y: saved.y,
+                width: saved.width,
+                height: saved.height,
+                maximized: saved.maximized.unwrap_or(false),
+            },
+            &monitors,
+            primary_work,
+            self.min_size,
+        )
+    }
 
-        let candidate = kit::window::Rect {
-            x: saved.x.unwrap_or(0),
-            y: saved.y.unwrap_or(0),
-            width: saved.width,
-            height: saved.height,
-        };
-        let rect = if saved.x.is_some()
-            && saved.y.is_some()
-            && kit::window::intersects_any(candidate, &monitors)
-        {
-            let work = kit::window::best_work_area(candidate, &monitors).unwrap_or(fallback_work);
-            kit::window::restore(candidate, work, self.min_size)
-        } else {
-            let size = (
-                candidate.width.max(self.min_size.0),
-                candidate.height.max(self.min_size.1),
-            );
-            kit::window::center_in_work(size, fallback_work)
-        };
-        (rect, saved.maximized.unwrap_or(false))
+    fn current_size(&self) -> WindowSizeSnapshot {
+        let guard = self.bounds.lock().unwrap_or_else(|e| e.into_inner());
+        let maximized = guard.maximized.unwrap_or(false);
+        WindowSizeSnapshot {
+            width: guard.width,
+            height: guard.height,
+            default_width: self.default_size.0,
+            default_height: self.default_size.1,
+            maximized,
+            is_default: !maximized
+                && kit::window::is_default_size(guard.width, guard.height, self.default_size),
+        }
     }
 
     fn record_size(&self, width: u32, height: u32, maximized: bool) {
@@ -123,6 +222,13 @@ impl WindowGeometry {
         self.save();
     }
 
+    fn record_maximized(&self, maximized: bool) {
+        if let Ok(mut guard) = self.bounds.lock() {
+            guard.maximized = Some(maximized);
+        }
+        self.save();
+    }
+
     fn record_position(&self, x: i32, y: i32) {
         if let Ok(mut guard) = self.bounds.lock() {
             guard.x = Some(x);
@@ -131,24 +237,55 @@ impl WindowGeometry {
         self.save();
     }
 
+    fn reset_centered_bounds(&self, window: &tauri::WebviewWindow) -> kit::window::Rect {
+        let work = window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| window.primary_monitor().ok().flatten())
+            .map(monitor_to_work_rect)
+            .unwrap_or(kit::window::Rect {
+                x: 0,
+                y: 0,
+                width: 1440,
+                height: 900,
+            });
+        let centered = kit::window::center_in_work(self.default_size, work);
+        if let Ok(mut guard) = self.bounds.lock() {
+            *guard = WindowBounds {
+                x: Some(centered.x),
+                y: Some(centered.y),
+                width: centered.width,
+                height: centered.height,
+                maximized: Some(false),
+            };
+        }
+        self.save();
+        centered
+    }
+
     fn save(&self) {
         let snapshot = *self.bounds.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(parent) = self.bounds_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(bytes) = serde_json::to_vec_pretty(&snapshot) {
-            let tmp = self.bounds_path.with_extension("json.tmp");
-            if std::fs::write(&tmp, &bytes).is_ok() {
-                let _ = std::fs::rename(&tmp, &self.bounds_path);
-            } else {
-                let _ = std::fs::write(&self.bounds_path, &bytes);
-            }
+        save_json(&self.bounds_path, &snapshot);
+    }
+}
+
+fn save_json<T: Serialize>(path: &std::path::Path, value: &T) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(value) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, &bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        } else {
+            let _ = std::fs::write(path, &bytes);
         }
     }
 }
 
 fn monitor_to_work_rect(monitor: tauri::Monitor) -> kit::window::Rect {
-    let scale = monitor.scale_factor();
+    let scale = monitor.scale_factor().max(0.5);
     let wa = monitor.work_area();
     let pos = wa.position.to_logical::<i32>(scale);
     let size = wa.size.to_logical::<u32>(scale);
@@ -157,6 +294,137 @@ fn monitor_to_work_rect(monitor: tauri::Monitor) -> kit::window::Rect {
         y: pos.y,
         width: size.width.max(1),
         height: size.height.max(1),
+    }
+}
+
+fn platform_name() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macos"
+    }
+    #[cfg(windows)]
+    {
+        "windows"
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        "linux"
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct DeskSnapshot {
+    header: String,
+    platform: &'static str,
+    current_version: String,
+    window_size: WindowSizeSnapshot,
+}
+
+#[tauri::command]
+fn get_desk_state(
+    app: tauri::AppHandle,
+    geometry: tauri::State<'_, WindowGeometry>,
+    prefs: tauri::State<'_, DeskPrefsState>,
+) -> DeskSnapshot {
+    DeskSnapshot {
+        header: prefs.header(),
+        platform: platform_name(),
+        current_version: app.package_info().version.to_string(),
+        window_size: geometry.current_size(),
+    }
+}
+
+#[tauri::command]
+async fn set_header(
+    app: tauri::AppHandle,
+    prefs: tauri::State<'_, DeskPrefsState>,
+    style: String,
+) -> Result<String, String> {
+    let normalized = prefs.set_header(&style);
+    #[cfg(target_os = "macos")]
+    {
+        let compact = normalized == "compact";
+        let app_clone = app.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        app.run_on_main_thread(move || {
+            let res = if let Some(win) = app_clone.get_webview_window("settings") {
+                kit::macos::unified_with_options(&win, "io.insen.settings.titlebar", compact)
+                    .map_err(|e| e.to_string())
+            } else {
+                Ok(())
+            };
+            let _ = tx.send(res);
+        })
+        .map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())??;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    Ok(normalized)
+}
+
+#[tauri::command]
+async fn reset_window(
+    app: tauri::AppHandle,
+    geometry: tauri::State<'_, WindowGeometry>,
+) -> Result<WindowSizeSnapshot, String> {
+    let Some(window) = app.get_webview_window("settings") else {
+        return Err("设置窗口不存在".to_owned());
+    };
+    let centered = geometry.reset_centered_bounds(&window);
+    geometry.ready.store(false, Ordering::SeqCst);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let win_for_main = window.clone();
+    app.run_on_main_thread(move || {
+        if win_for_main.is_maximized().unwrap_or(false) {
+            let _ = win_for_main.unmaximize();
+        }
+        let _ = win_for_main.set_size(Size::Logical(LogicalSize::new(
+            f64::from(centered.width),
+            f64::from(centered.height),
+        )));
+        let _ = win_for_main.set_position(Position::Logical(LogicalPosition::new(
+            f64::from(centered.x),
+            f64::from(centered.y),
+        )));
+        #[cfg(target_os = "macos")]
+        kit::macos::refresh(&win_for_main);
+        let _ = tx.send(());
+    })
+    .map_err(|e| e.to_string())?;
+    let _ = rx.recv();
+    geometry.ready.store(true, Ordering::SeqCst);
+    let snap = geometry.current_size();
+    let _ = app.emit("window-size-changed", snap);
+    Ok(snap)
+}
+
+fn is_allowed_repo_url(url: &str) -> bool {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("https://github.com/Hxgh/insen") else {
+        return false;
+    };
+    rest.is_empty() || rest.starts_with('/')
+}
+
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !is_allowed_repo_url(&url) {
+        return Err("仅支持打开应声仓库页面".to_owned());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        kit::macos::open_url(&url)
+    }
+    #[cfg(windows)]
+    {
+        kit::windows::open_url(&url)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        Err("当前平台不支持打开外部链接".to_owned())
     }
 }
 
@@ -185,25 +453,42 @@ fn open_bluetooth(privacy: bool) -> Result<(), String> {
         .ok_or("无法打开系统设置".into())
 }
 
-#[tauri::command]
-fn sync_snap_button(
-    window: tauri::WebviewWindow,
+#[derive(Deserialize)]
+struct SnapRectArg {
     visible: bool,
     x: i32,
     y: i32,
     width: i32,
     height: i32,
-) {
-    kit::windows::sync_snap_button(&window, visible, x, y, width, height);
+}
+
+#[tauri::command]
+fn sync_snap_button(window: tauri::WebviewWindow, rect: SnapRectArg) {
+    kit::windows::sync_snap_button(
+        &window,
+        rect.visible,
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+    );
 }
 
 fn main() {
-    let builder = tauri::Builder::default().setup(|app| {
+    let Some(instance) =
+        kit::lifecycle::SingleInstance::acquire(&instance_port_file(), SINGLE_INSTANCE_MAGIC)
+    else {
+        return;
+    };
+
+    let builder = tauri::Builder::default().setup(move |app| {
         let dir = app
             .path()
             .app_local_data_dir()
             .unwrap_or_else(|_| std::env::temp_dir().join("insen-settings"));
         let geometry = WindowGeometry::new(dir.join("window.json"));
+        let prefs = DeskPrefsState::new(dir.join("desk-prefs.json"));
+        let compact_header = prefs.header() == "compact";
         let window = app.get_webview_window("settings").expect("settings");
         let (rect, restore_max) = geometry.compute_restore(&window);
         let _ = window.set_size(Size::Logical(LogicalSize::new(
@@ -225,15 +510,43 @@ fn main() {
         let _ = restore_max;
         #[cfg(target_os = "macos")]
         {
-            let _ = kit::macos::unified_with_id(&window, "io.insen.settings.titlebar");
+            let _ = kit::macos::unified_with_options(
+                &window,
+                "io.insen.settings.titlebar",
+                compact_header,
+            );
             recorder::install(window.clone());
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 update::cleanup_cache(app_handle).await;
             });
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = compact_header;
         app.manage(geometry);
+        app.manage(prefs);
         let _ = window.show();
+        let _ = window.set_focus();
+        app.state::<WindowGeometry>()
+            .ready
+            .store(true, Ordering::SeqCst);
+
+        let app_for_focus = app.handle().clone();
+        instance.attach_focus(move || {
+            let app_handle = app_for_focus.clone();
+            let _ = app_for_focus.run_on_main_thread(move || {
+                #[cfg(target_os = "macos")]
+                let _ = app_handle.show();
+                if let Some(win) = app_handle.get_webview_window("settings") {
+                    if win.is_minimized().unwrap_or(false) {
+                        let _ = win.unminimize();
+                    }
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            });
+        });
+
         Ok(())
     });
 
@@ -243,9 +556,15 @@ fn main() {
             .manage(update::Updater::default())
             .invoke_handler(tauri::generate_handler![
                 request,
+                get_desk_state,
+                set_header,
+                reset_window,
+                open_url,
+                update::get_update_state,
                 update::check_update,
                 update::download_update,
-                update::control_update,
+                update::pause_update,
+                update::cancel_update,
                 update::open_update,
                 driver::check_driver,
                 driver::install_driver,
@@ -254,8 +573,14 @@ fn main() {
                 sync_snap_button
             ]);
     #[cfg(windows)]
-    let builder =
-        builder.invoke_handler(tauri::generate_handler![windows::request, sync_snap_button]);
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        windows::request,
+        get_desk_state,
+        set_header,
+        reset_window,
+        open_url,
+        sync_snap_button
+    ]);
 
     builder
         .on_window_event(|window, event| match event {
@@ -265,17 +590,34 @@ fn main() {
                     kit::macos::refresh(&wv);
                 }
                 if let Some(geometry) = window.try_state::<WindowGeometry>() {
-                    let scale = window.scale_factor().unwrap_or(1.0);
-                    let logical = size.to_logical::<u32>(scale);
-                    let maximized = window.is_maximized().unwrap_or(false);
-                    geometry.record_size(logical.width, logical.height, maximized);
+                    if !geometry.ready.load(Ordering::Relaxed)
+                        || !window.is_visible().unwrap_or(false)
+                        || window.is_minimized().unwrap_or(false)
+                        || window.is_fullscreen().unwrap_or(false)
+                    {
+                        return;
+                    }
+                    if window.is_maximized().unwrap_or(false) {
+                        geometry.record_maximized(true);
+                    } else {
+                        let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+                        let logical = size.to_logical::<u32>(scale);
+                        geometry.record_size(logical.width, logical.height, false);
+                    }
+                    let _ = window
+                        .app_handle()
+                        .emit("window-size-changed", geometry.current_size());
                 }
             }
             WindowEvent::Moved(pos) => {
                 if let Some(geometry) = window.try_state::<WindowGeometry>()
+                    && geometry.ready.load(Ordering::Relaxed)
+                    && window.is_visible().unwrap_or(false)
+                    && !window.is_minimized().unwrap_or(false)
                     && !window.is_maximized().unwrap_or(false)
+                    && !window.is_fullscreen().unwrap_or(false)
                 {
-                    let scale = window.scale_factor().unwrap_or(1.0);
+                    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
                     let logical = pos.to_logical::<i32>(scale);
                     geometry.record_position(logical.x, logical.y);
                 }
@@ -298,4 +640,33 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("无法启动应声设置");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_allowed_repo_url, normalize_header};
+
+    #[test]
+    fn url_whitelist_only_accepts_repo_prefix() {
+        assert!(is_allowed_repo_url("https://github.com/Hxgh/insen"));
+        assert!(is_allowed_repo_url(
+            "https://github.com/Hxgh/insen/releases"
+        ));
+        assert!(is_allowed_repo_url(
+            "https://github.com/Hxgh/insen/releases/tag/v0.3.3"
+        ));
+        assert!(!is_allowed_repo_url(
+            "https://github.com/Hxgh/insen.evil.com"
+        ));
+        assert!(!is_allowed_repo_url("https://github.com/other/repo"));
+        assert!(!is_allowed_repo_url("http://github.com/Hxgh/insen"));
+        assert!(!is_allowed_repo_url("https://github.com/Hxgh/insen\n"));
+    }
+
+    #[test]
+    fn header_style_normalizes_to_standard_or_compact() {
+        assert_eq!(normalize_header("compact"), "compact");
+        assert_eq!(normalize_header("standard"), "standard");
+        assert_eq!(normalize_header("unknown"), "standard");
+    }
 }

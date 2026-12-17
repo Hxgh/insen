@@ -7,37 +7,67 @@
     <title>应声</title>
   </head>
   <body>
-    <header data-tauri-drag-region>
-      <h1>
-        <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
+    <header class="kit-bar" id="topbar" data-tauri-drag-region>
+      <div class="kit-brand" data-tauri-drag-region>
+        <svg viewBox="0 0 64 64" aria-hidden="true">
           <path fill="currentColor" stroke="none" fill-rule="evenodd" transform="translate(27.08 33.62) rotate(-19)" d="M-4.90 -21.78H4.90A3.45 3.45 0 0 1 8.35 -18.33V18.33A3.45 3.45 0 0 1 4.90 21.78H-4.90A3.45 3.45 0 0 1 -8.35 18.33V-18.33A3.45 3.45 0 0 1 -4.90 -21.78ZM0 -16.34A3.45 3.45 0 1 0 0 -9.44A3.45 3.45 0 1 0 0 -16.34Z"/>
           <path fill="none" stroke="currentColor" stroke-width="4.17" stroke-linecap="round" d="M37.19 14.19A16.52 16.52 0 0 1 39.53 28.22"/>
           <path fill="none" stroke="currentColor" stroke-width="4.17" stroke-linecap="round" d="M44.32 9.20A25.23 25.23 0 0 1 47.91 30.62"/>
         </svg>
-        应声
-      </h1>
+        <strong id="appTitle">应声</strong>
+      </div>
+
       <span id="state" role="status"></span>
-      <button id="version" class="link" aria-haspopup="dialog" title="检查更新" hidden></button>
-      <div id="caption" hidden>
-        <button id="minimize" aria-label="最小化"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></button>
-        <button id="maximize" aria-label="最大化"><svg viewBox="0 0 10 10"><path d="M.5.5h9v9h-9Z"/></svg></button>
-        <button id="close" aria-label="关闭"><svg viewBox="0 0 10 10"><path d="m1 1 8 8m0-8-8 8"/></svg></button>
+
+      <div class="kit-toolbar" data-tauri-drag-region>
+        <button id="updateTrigger" class="kit-icon-btn kit-update-btn ghost" type="button" aria-label="软件更新" title="软件更新" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 17V3"/>
+            <path d="m6 11 6 6 6-6"/>
+            <path d="M19 21H5"/>
+          </svg>
+          <svg id="updateRingSvg" class="kit-update-ring" viewBox="0 0 24 24" aria-hidden="true" hidden>
+            <circle class="kit-update-ring-track" cx="12" cy="12" r="10.25"/>
+            <circle id="updateRingFill" class="kit-update-ring-fill" cx="12" cy="12" r="10.25" stroke-dasharray="64.403" stroke-dashoffset="64.403"/>
+          </svg>
+          <span id="updateDot" class="kit-update-dot" hidden></span>
+        </button>
+
+        <button id="open" class="kit-icon-btn ghost" type="button" aria-label="设置" title="设置">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="kit-win-controls" data-win-controls hidden>
+        <button class="kit-win-btn" type="button" data-win-min aria-label="最小化">
+          <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 5h7"/></svg>
+        </button>
+        <button class="kit-win-btn" type="button" data-win-max aria-label="最大化">
+          <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5h7v7h-7z"/></svg>
+        </button>
+        <button class="kit-win-btn kit-win-close" type="button" data-win-close aria-label="关闭">
+          <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2L2 8"/></svg>
+        </button>
       </div>
     </header>
+
     <main>
       <div id="remote"></div>
       <div class="settings" id="settings">
         <div class="identity">
           <div class="line">
             <div class="picker">
-              <h2><button id="device" aria-expanded="false" aria-controls="actions">
+              <h2><button id="device" type="button" aria-expanded="false" aria-controls="actions" aria-haspopup="menu">
                 <span id="name">遥控器</span>
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path stroke-width="1.6" d="m3 6 5 5 5-5"/></svg>
               </button></h2>
-              <div id="actions" hidden>
+              <div id="actions" class="kit-menu" role="menu" hidden>
                 <div id="devices"></div>
-                <button id="refreshDevices">重新识别</button>
-                <button id="bluetooth">蓝牙设置…</button>
+                <button id="refreshDevices" type="button" role="menuitem">重新识别</button>
+                <button id="bluetooth" type="button" role="menuitem">蓝牙设置…</button>
               </div>
             </div>
             <span id="battery" hidden>
@@ -48,7 +78,7 @@
               </svg>
               <span id="percent"></span>
             </span>
-            <button class="link" id="action" hidden></button>
+            <button class="link" id="action" type="button" hidden></button>
           </div>
           <span id="detail" hidden></span>
         </div>
@@ -56,7 +86,7 @@
         <section class="audio" aria-label="麦克风">
           <div class="row" id="driver" hidden>
             <span id="driverMessage" role="status"></span>
-            <button class="link" id="driverAction"></button>
+            <button class="link" id="driverAction" type="button"></button>
           </div>
           <div class="row">
             <span>输入电平</span>
@@ -64,7 +94,9 @@
           </div>
           <label class="row" for="gain">
             <span>增益</span>
-            <input id="gain" type="range" min="0" max="400" step="5" value="100" disabled />
+            <div class="gain-wrap">
+              <input id="gain" type="range" min="0" max="400" step="5" value="100" disabled />
+            </div>
             <output for="gain" id="gainValue">100%</output>
           </label>
         </section>
@@ -73,7 +105,7 @@
           <div class="line">
             <div class="key-title">
               <label for="capture" id="keyName">语音键</label>
-              <button id="voiceHelp" aria-label="如何使用语音输入" aria-expanded="false" aria-controls="voiceTip" hidden>
+              <button id="voiceHelp" type="button" aria-label="如何使用语音输入" aria-expanded="false" aria-controls="voiceTip" hidden>
                 <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6v.3" stroke-width="1.7"/></svg>
               </button>
               <div id="voiceTip" hidden>
@@ -81,42 +113,133 @@
                 <p>微信输入法 → 语音输入，<span id="voiceGuide"></span></p>
               </div>
             </div>
-            <button id="showKeys" class="link" aria-controls="overview">全部按键</button>
+            <button id="showKeys" class="link" type="button" aria-controls="overview">全部按键</button>
           </div>
           <div id="recorder">
             <select id="mode" aria-label="触发方式" hidden>
               <option value="hold">按住</option>
               <option value="tap">点按</option>
             </select>
-            <button id="capture" disabled>录入快捷键</button>
-            <button id="fn" title="添加 Fn 修饰键" hidden>+ Fn</button>
-            <button id="restoreVoice" class="link" hidden>恢复 Fn</button>
-            <button id="reset" title="清除快捷键" aria-label="清除快捷键" hidden>
+            <button id="capture" type="button" disabled>录入快捷键</button>
+            <button id="fn" type="button" title="添加 Fn 修饰键" hidden>+ Fn</button>
+            <button id="restoreVoice" class="link" type="button" hidden>恢复 Fn</button>
+            <button id="reset" type="button" title="清除快捷键" aria-label="清除快捷键" hidden>
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
             </button>
           </div>
           <div id="mappingNotice" role="status" hidden>
             <span id="hint"></span>
-            <button class="link" id="resolve" hidden></button>
+            <button class="link" id="resolve" type="button" hidden></button>
           </div>
         </section>
       </div>
       <section id="overview" hidden>
-        <div class="line"><h2>全部按键</h2><button class="link" id="backToSettings">返回设置</button></div>
+        <div class="line"><h2>全部按键</h2><button class="link" id="backToSettings" type="button">返回设置</button></div>
         <div id="keyList"></div>
-        <button class="link" id="defaults">恢复默认按键</button>
+        <button class="link" id="defaults" type="button">恢复默认按键</button>
       </section>
     </main>
-    <dialog id="updates" aria-labelledby="updateTitle">
-      <h2 id="updateTitle"></h2>
-      <p id="notes"></p>
-      <progress id="progress" max="100" aria-label="更新进度" hidden></progress>
-      <div class="line">
-        <button id="later">关闭</button>
-        <button id="cancelUpdate" hidden>取消下载</button>
-        <button id="updateAction"></button>
+
+    <dialog id="panel" class="kit-dialog kit-panel" aria-labelledby="panelTitle">
+      <header>
+        <strong id="panelTitle">设置</strong>
+        <button id="finish" type="button">完成</button>
+      </header>
+      <div class="kit-content">
+        <nav aria-label="设置分组">
+          <button type="button" data-section="sec-general">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/></svg>
+            <span>常规</span>
+          </button>
+          <button type="button" data-section="sec-updates">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+            <span>关于与更新</span>
+          </button>
+        </nav>
+
+        <div class="kit-scroll">
+          <section id="sec-general">
+            <h2>常规</h2>
+            <div class="kit-group">
+              <div class="kit-row">
+                <div>
+                  <div>外观</div>
+                  <p>切换浅色、深色或随系统变化</p>
+                </div>
+                <div class="kit-select">
+                  <select id="themeSelect" aria-label="外观">
+                    <option value="system">跟随系统</option>
+                    <option value="light">浅色</option>
+                    <option value="dark">深色</option>
+                  </select>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </div>
+              </div>
+              <div class="kit-row">
+                <div>
+                  <div>顶栏高度</div>
+                  <p>选择 52px 标准顶栏或 40px 紧凑顶栏</p>
+                </div>
+                <div class="kit-select">
+                  <select id="headerSelect" aria-label="顶栏高度">
+                    <option value="standard">标准 (52px)</option>
+                    <option value="compact">紧凑 (40px)</option>
+                  </select>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </div>
+              </div>
+              <div class="kit-row">
+                <div>
+                  <div>窗口尺寸</div>
+                  <p class="mono kit-value" id="panelSize">740 × 640</p>
+                </div>
+                <button id="panelReset" type="button">恢复默认</button>
+              </div>
+            </div>
+          </section>
+
+          <section id="sec-updates">
+            <h2>关于与更新</h2>
+            <div class="kit-group">
+              <div class="kit-row">
+                <div>
+                  <div>当前版本</div>
+                  <p class="kit-value" id="panelUpdateSub">v0.3.3</p>
+                </div>
+                <button id="panelCheckUpdate" type="button">检查更新</button>
+              </div>
+              <div class="kit-row">
+                <div>
+                  <div>版本发布页</div>
+                  <p class="mono">github.com/Hxgh/insen/releases</p>
+                </div>
+                <button id="openReleasesBtn" type="button">GitHub Releases</button>
+              </div>
+            </div>
+          </section>
+        </div>
       </div>
+      <div id="panelToast" class="kit-toast" hidden></div>
     </dialog>
+
+    <dialog id="updateModal" class="kit-dialog kit-modal" aria-labelledby="updateModalTitle">
+      <header>
+        <div class="kit-modal-head">
+          <div class="kit-modal-title-row">
+            <strong id="updateModalTitle">软件更新</strong>
+            <span class="kit-badge" id="updateModalBadge" hidden></span>
+          </div>
+          <span class="kit-modal-meta" id="updateModalMeta"></span>
+        </div>
+        <button id="updateCloseX" class="kit-btn ghost" type="button" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </header>
+      <div class="kit-modal-body" id="updateModalBody"></div>
+      <footer>
+        <button id="updateReleaseLink" class="kit-btn ghost" type="button">GitHub Releases</button>
+        <div class="kit-modal-actions" id="updateModalActions"></div>
+      </footer>
+    </dialog>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -1,20 +1,137 @@
-name: macOS
-on: [push, pull_request, workflow_dispatch]
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
+
 jobs:
-  check:
+  macos:
+    name: macOS 14+ (Apple Silicon)
     runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          node-version: 24
-      - uses: pnpm/action-setup@v4
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
         with:
-          version: 11
-      - run: rustup update stable
-      - run: bash scripts/check.sh
-      - run: bash scripts/build-macos.sh
-      - run: shasum -a 256 -c *.sha256
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install pnpm
+        run: npm install --global pnpm@11.24.0
+
+      - name: Check source privacy
+        run: node scripts/check-public.mjs
+
+      - name: Check clean source archive privacy
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive_dir="$(mktemp -d)"
+          trap 'rm -rf "$archive_dir"' EXIT
+          git archive HEAD | tar -x -C "$archive_dir"
+          node scripts/check-public.mjs --tree "$archive_dir"
+
+      - name: Install Rust
+        run: rustup toolchain install 1.90.0 --profile minimal --component clippy,rustfmt --target aarch64-apple-darwin && rustup default 1.90.0
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            . -> target
+            apps/desk/src-tauri -> target
+
+      - name: Run checks
+        run: bash scripts/check.sh
+
+      - name: Build macOS app & DMG (unsigned)
+        run: bash scripts/build-macos.sh --skip-frontend --unsigned
+
+      - name: Verify checksums
         working-directory: dist
+        run: shasum -a 256 -c SHA256SUMS.txt
+
+  windows:
+    name: Windows 10/11 (x64, offline settings)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install pnpm
+        shell: bash
+        run: npm install --global pnpm@11.24.0
+
+      - name: Check source privacy
+        shell: bash
+        run: node scripts/check-public.mjs
+
+      - name: Install frontend dependencies
+        shell: bash
+        run: pnpm -C apps/desk install --frozen-lockfile
+
+      - name: Check TypeScript
+        shell: bash
+        run: pnpm -C apps/desk check
+
+      - name: Build frontend
+        shell: bash
+        run: pnpm -C apps/desk build
+
+      - name: Install Rust
+        shell: bash
+        run: rustup toolchain install 1.90.0 --profile minimal --component clippy && rustup default 1.90.0
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            . -> target
+            apps/desk/src-tauri -> target
+
+      - name: Test insen-core library
+        shell: bash
+        run: cargo test --manifest-path Cargo.toml -p insen-core --lib --locked
+
+      - name: Lint insen-core library
+        shell: bash
+        run: cargo clippy --manifest-path Cargo.toml -p insen-core --lib --locked -- -D warnings
+
+      - name: Lint insen-desk
+        shell: bash
+        run: cargo clippy --locked --manifest-path apps/desk/src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Test insen-desk
+        shell: bash
+        run: cargo test --locked --manifest-path apps/desk/src-tauri/Cargo.toml
+
+      - name: Build insen-desk
+        shell: bash
+        run: cargo build --locked --features custom-protocol --manifest-path apps/desk/src-tauri/Cargo.toml

@@ -313,18 +313,20 @@ mod snap_impl {
     use serde::Serialize;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, OnceLock};
-    use tauri::Emitter;
-    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use tauri::{Emitter, Manager};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent,
+        IsWindowEnabled, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent,
     };
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumChildWindows, HTMAXBUTTON, HTTRANSPARENT, IsZoomed, SW_MAXIMIZE, SW_RESTORE,
-        ShowWindow, WM_ACTIVATE, WM_CAPTURECHANGED, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
-        WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONDOWN,
+        EnumChildWindows, HTMAXBUTTON, HTTRANSPARENT, IsIconic, IsWindowVisible, IsZoomed,
+        SW_MAXIMIZE, SW_RESTORE, ShowWindow, WM_ACTIVATE, WM_CAPTURECHANGED, WM_NCDESTROY,
+        WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
+        WM_NCMOUSEMOVE, WM_NCRBUTTONDOWN,
     };
+    use windows_sys::core::BOOL;
 
     const TOP_SUBCLASS_ID: usize = 0x544B_534E;
     const CHILD_SUBCLASS_ID: usize = 0x544B_4348;
@@ -442,6 +444,13 @@ mod snap_impl {
     }
 
     fn hit_test_snap(top_hwnd: HWND, lparam: LPARAM) -> bool {
+        if unsafe {
+            IsWindowEnabled(top_hwnd) == 0
+                || IsWindowVisible(top_hwnd) == 0
+                || IsIconic(top_hwnd) != 0
+        } {
+            return false;
+        }
         let cx = (lparam & 0xFFFF) as i16 as i32;
         let cy = ((lparam >> 16) & 0xFFFF) as i16 as i32;
         let mut pt = POINT { x: cx, y: cy };
@@ -458,10 +467,17 @@ mod snap_impl {
         let Ok(inner) = state.inner.lock() else {
             return false;
         };
-        inner.visible
-            && pt.x >= inner.x
+        if !inner.visible || inner.width <= 0 || inner.height <= 0 {
+            return false;
+        }
+        let top_inset = if unsafe { IsZoomed(top_hwnd) } != 0 {
+            0
+        } else {
+            3.min((inner.height - 1).max(0))
+        };
+        pt.x >= inner.x
             && pt.x < inner.x + inner.width
-            && pt.y >= inner.y
+            && pt.y >= inner.y + top_inset
             && pt.y < inner.y + inner.height
     }
 

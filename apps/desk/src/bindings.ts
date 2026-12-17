@@ -90,7 +90,7 @@ export function setupBindings(send: (command: MappingCommand) => void) {
     if (!help.contains(event.target as Node) && !tip.contains(event.target as Node)) showTip(false);
   });
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && !tip.hidden) {
+    if (event.key === "Escape" && !tip.hidden && !document.querySelector("dialog[open]")) {
       showTip(false);
       help.focus();
     }
@@ -120,7 +120,7 @@ export function setupBindings(send: (command: MappingCommand) => void) {
   el("showKeys").onclick = () => toggleOverview(true);
   el("backToSettings").onclick = () => toggleOverview(false);
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && !overview.hidden) toggleOverview(false);
+    if (event.key === "Escape" && !overview.hidden && !document.querySelector("dialog[open]")) toggleOverview(false);
   });
   function selectKey(key: Button) {
     if (recording) stop();
@@ -175,7 +175,10 @@ export function setupBindings(send: (command: MappingCommand) => void) {
     if (binding) mode.value = binding.mode;
     capture.disabled = !state;
     capture.setAttribute("aria-label", labels[selected] + "键快捷键");
-    el("recorder").classList.toggle("recording", recording);
+    const recorder = el("recorder");
+    recorder.classList.toggle("recording", recording);
+    if (recording) recorder.dataset.shortcutRecording = "true";
+    else delete recorder.dataset.shortcutRecording;
     const keys = recording ? preview : binding?.keys ?? [];
     capture.textContent = keys.length ? "" : recording ? "请按下快捷键" :
       (!windows && native[selected]) || "录入快捷键";

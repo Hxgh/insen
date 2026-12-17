@@ -28,12 +28,26 @@ unsafe fn strip_titlebar_overlays(ns_window: &objc2_app_kit::NSWindow) {
 
 #[allow(dead_code)]
 pub fn unified(window: &tauri::WebviewWindow) -> tauri::Result<()> {
-    unified_with_id(window, "tauri-kit.unified-toolbar")
+    unified_with_options(window, "tauri-kit.unified-toolbar", false)
 }
 
+#[allow(dead_code)]
+pub fn unified_compact(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    unified_with_options(window, "tauri-kit.unified-toolbar", true)
+}
+
+#[allow(dead_code)]
 pub fn unified_with_id(window: &tauri::WebviewWindow, toolbar_id: &str) -> tauri::Result<()> {
+    unified_with_options(window, toolbar_id, false)
+}
+
+pub fn unified_with_options(
+    window: &tauri::WebviewWindow,
+    toolbar_id: &str,
+    compact: bool,
+) -> tauri::Result<()> {
     #[cfg(not(target_os = "macos"))]
-    let _ = (window, toolbar_id);
+    let _ = (window, toolbar_id, compact);
     #[cfg(target_os = "macos")]
     {
         use objc2::MainThreadOnly;
@@ -66,7 +80,11 @@ pub fn unified_with_id(window: &tauri::WebviewWindow, toolbar_id: &str) -> tauri
                 toolbar.setShowsBaselineSeparator(false);
                 ns_window.setToolbar(Some(&toolbar));
             }
-            ns_window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+            ns_window.setToolbarStyle(if compact {
+                NSWindowToolbarStyle::UnifiedCompact
+            } else {
+                NSWindowToolbarStyle::Unified
+            });
             strip_titlebar_overlays(ns_window);
         }
     }
@@ -115,6 +133,7 @@ pub fn open_url(url: &str) -> Result<(), String> {
     Err("Not on macOS".to_owned())
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeOutcome {
     Available,
@@ -122,14 +141,33 @@ pub enum ProbeOutcome {
     Unavailable,
 }
 
-#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProbeDetail {
+    Available,
+    Conflict {
+        source: &'static str,
+        reason: Option<String>,
+    },
+    Unavailable,
+}
+
+#[allow(dead_code)]
 pub fn probe_hotkey_conflict(canonical: &str) -> ProbeOutcome {
+    match probe_hotkey_detail(canonical) {
+        ProbeDetail::Available => ProbeOutcome::Available,
+        ProbeDetail::Conflict { .. } => ProbeOutcome::Conflict,
+        ProbeDetail::Unavailable => ProbeOutcome::Unavailable,
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn probe_hotkey_detail(canonical: &str) -> ProbeDetail {
     carbon_hotkeys::probe(canonical)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn probe_hotkey_conflict(_canonical: &str) -> ProbeOutcome {
-    ProbeOutcome::Available
+pub fn probe_hotkey_detail(_canonical: &str) -> ProbeDetail {
+    ProbeDetail::Available
 }
 
 #[cfg(target_os = "macos")]
@@ -182,6 +220,26 @@ pub fn launch_agent_enabled(label: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+fn is_valid_mac_bundle_exe(program: &std::path::Path) -> bool {
+    let raw = program.to_string_lossy();
+    if raw.is_empty()
+        || !program.exists()
+        || raw.contains("/target/")
+        || raw.contains("/Volumes/")
+        || raw.contains("/AppTranslocation/")
+    {
+        return false;
+    }
+    program
+        .parent()
+        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some("MacOS"))
+        .and_then(|p| p.parent())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some("Contents"))
+        .and_then(|p| p.parent())
+        .is_some_and(|app| app.extension().and_then(|e| e.to_str()) == Some("app"))
+}
+
+#[cfg(target_os = "macos")]
 pub fn set_launch_agent(
     label: &str,
     program: &std::path::Path,
@@ -198,15 +256,10 @@ pub fn set_launch_agent(
         return Ok(launch_agent_enabled(label));
     }
 
-    let raw = program.to_string_lossy();
-    if raw.is_empty()
-        || !program.exists()
-        || raw.contains("/target/")
-        || raw.contains("/Volumes/")
-        || raw.contains("/AppTranslocation/")
-    {
+    if !is_valid_mac_bundle_exe(program) {
         return Err("Refusing to register non-installed executable for autostart".to_owned());
     }
+    let raw = program.to_string_lossy();
 
     if let Some(dir) = plist_path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -296,7 +349,7 @@ fn build_plist(label: &str, program: &str, args: &[&str]) -> String {
 
 #[cfg(target_os = "macos")]
 mod carbon_hotkeys {
-    use super::ProbeOutcome;
+    use super::ProbeDetail;
     use std::ffi::{CString, c_void};
 
     type CFTypeRef = *const c_void;
@@ -418,12 +471,15 @@ mod carbon_hotkeys {
         scancode.map(|code| (mods, code))
     }
 
-    pub(super) fn probe(canonical: &str) -> ProbeOutcome {
+    pub(super) fn probe(canonical: &str) -> ProbeDetail {
         let Some((mods, code)) = parse_carbon_shortcut(canonical) else {
-            return ProbeOutcome::Unavailable;
+            return ProbeDetail::Unavailable;
         };
-        if has_enabled_symbolic_hotkey(code, mods) {
-            return ProbeOutcome::Conflict;
+        if let Some(reason) = find_symbolic_hotkey_conflict(code, mods) {
+            return ProbeDetail::Conflict {
+                source: "system",
+                reason: Some(reason),
+            };
         }
         let mut hk_ref: EventHotKeyRef = std::ptr::null_mut();
         let rc = unsafe {
@@ -445,11 +501,14 @@ mod carbon_hotkeys {
                     let _ = UnregisterEventHotKey(hk_ref);
                 }
             }
-            ProbeOutcome::Available
+            ProbeDetail::Available
         } else if rc == EVENT_HOT_KEY_EXISTS_ERR {
-            ProbeOutcome::Conflict
+            ProbeDetail::Conflict {
+                source: "hotkey",
+                reason: None,
+            }
         } else {
-            ProbeOutcome::Unavailable
+            ProbeDetail::Unavailable
         }
     }
 
@@ -482,11 +541,11 @@ mod carbon_hotkeys {
         }
     }
 
-    fn has_enabled_symbolic_hotkey(scancode: u32, mods: u32) -> bool {
+    fn find_symbolic_hotkey_conflict(scancode: u32, mods: u32) -> Option<String> {
         let mut raw_arr: CFArrayRef = std::ptr::null();
         let rc = unsafe { CopySymbolicHotKeys(&mut raw_arr) };
         if rc != 0 || raw_arr.is_null() {
-            return false;
+            return None;
         }
         let _arr_guard = CfOwned(raw_arr);
         let (Some(k_enabled), Some(k_code), Some(k_mods)) = (
@@ -494,12 +553,12 @@ mod carbon_hotkeys {
             cf_str("kHISymbolicHotKeyCode"),
             cf_str("kHISymbolicHotKeyModifiers"),
         ) else {
-            return false;
+            return None;
         };
 
         unsafe {
             if CFGetTypeID(raw_arr) != CFArrayGetTypeID() {
-                return false;
+                return None;
             }
             let dict_tid = CFDictionaryGetTypeID();
             let bool_tid = CFBooleanGetTypeID();
@@ -529,11 +588,27 @@ mod carbon_hotkeys {
                     RELEVANT_MOD_MASK
                 };
                 if ((raw_mods as u32) & mask) == (mods & mask) {
-                    return true;
+                    if scancode == 0x31 && mods == CMD_KEY {
+                        return Some("Spotlight".to_owned());
+                    }
+                    if scancode == 0x31 && mods == (CMD_KEY | OPTION_KEY) {
+                        return Some("Finder Search".to_owned());
+                    }
+                    if matches!(scancode, 0x14 | 0x15 | 0x17) && mods == (CMD_KEY | SHIFT_KEY) {
+                        return Some("macOS Screenshot".to_owned());
+                    }
+                    if scancode == 0x31
+                        && (mods == CONTROL_KEY
+                            || mods == (CONTROL_KEY | OPTION_KEY)
+                            || mods == (CONTROL_KEY | CMD_KEY))
+                    {
+                        return Some("macOS Input Source".to_owned());
+                    }
+                    return Some(format!("macOS Symbolic HotKey #{i}"));
                 }
             }
         }
-        false
+        None
     }
 
     fn is_fn_implicit_scancode(code: u32) -> bool {

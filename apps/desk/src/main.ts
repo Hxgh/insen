@@ -1,9 +1,14 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./styles/app.css";
+import { sections } from "./kit/panel";
+import { applyHeaderStyle, applyTheme, resolveHeaderStyle, type HeaderStyle, type ThemeMode } from "./kit/settings";
 import { setupWindow, windows } from "./window";
 import { setupBindings, type Mapping, type MappingCommand } from "./bindings";
 import { setupDriver } from "./driver";
-import { setupUpdates } from "./updates";
+import { RELEASES_URL, setupUpdates } from "./updates";
 
 type Status = Mapping & {
   connection: string;
@@ -24,15 +29,72 @@ type Command =
   | { type: "selectDevice"; id: string }
   | MappingCommand;
 
-setupWindow();
-if (!windows) setupUpdates();
+type WindowSizeSnapshot = {
+  width: number;
+  height: number;
+  default_width: number;
+  default_height: number;
+  maximized: boolean;
+  is_default: boolean;
+};
+
+type DeskSnapshot = {
+  header: string;
+  platform: string;
+  current_version: string;
+  window_size: WindowSizeSnapshot;
+};
+
+type StoredUiPrefs = {
+  theme: ThemeMode;
+  header: HeaderStyle;
+};
+
+const PREFS_KEY = "insen-desk-prefs";
+
+function loadUiPrefs(): StoredUiPrefs {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") as Record<string, unknown>;
+    const theme: ThemeMode = raw.theme === "light" || raw.theme === "dark" ? raw.theme : "system";
+    const header = resolveHeaderStyle(typeof raw.header === "string" ? raw.header : undefined);
+    return { theme, header };
+  } catch {
+    return { theme: "system", header: "standard" };
+  }
+}
+
+function saveUiPrefs(prefs: StoredUiPrefs) {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage write errors in restricted webview contexts.
+  }
+}
+
+function syncNativeTheme(mode: ThemeMode) {
+  void getCurrentWindow().setTheme(mode === "system" ? null : mode).catch(() => {});
+}
+
+const uiPrefs = loadUiPrefs();
+applyTheme(uiPrefs.theme);
+syncNativeTheme(uiPrefs.theme);
+applyHeaderStyle(uiPrefs.header);
+
+const stopWindow = setupWindow();
 const el = (id: string) => document.getElementById(id)!;
 const gain = el("gain") as HTMLInputElement;
+const gainWrap = gain.parentElement as HTMLElement;
 const updateBindings = setupBindings(command => void request(command));
 const action = el("action") as HTMLButtonElement;
 const menu = el("actions");
 const device = el("device") as HTMLButtonElement;
 const defaults = el("defaults");
+const panel = el("panel") as HTMLDialogElement;
+const themeSelect = el("themeSelect") as HTMLSelectElement;
+const headerSelect = el("headerSelect") as HTMLSelectElement;
+const panelSize = el("panelSize");
+const panelReset = el("panelReset") as HTMLButtonElement;
+const panelToast = el("panelToast");
 let confirmingReset = false;
 const meter = el("meter");
 const updateDriver = setupDriver(() => void request());
@@ -51,12 +113,114 @@ let revision = 0;
 let status: Status | undefined;
 let notice = "";
 let clearNotice: number;
+let toastTimer = 0;
 let previousLevel = -1;
 let previousView = "";
 
+function showToast(message: string) {
+  if (!panel.open) {
+    report(message);
+    return;
+  }
+  panelToast.textContent = message;
+  panelToast.hidden = false;
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    panelToast.hidden = true;
+  }, 3200);
+}
+
+function openExternal(url: string) {
+  void invoke("open_url", { url }).catch(err => showToast(String(err)));
+}
+
+const updatesCtrl = setupUpdates({
+  offline: windows,
+  currentVersion: "0.3.3",
+  onToast: showToast,
+  openExternal,
+});
+
+function applyWindowSize(ws: WindowSizeSnapshot) {
+  panelSize.textContent = `${ws.width} × ${ws.height}`;
+  panelReset.disabled = ws.is_default;
+}
+
+themeSelect.value = uiPrefs.theme;
+headerSelect.value = uiPrefs.header;
+
+themeSelect.onchange = () => {
+  const mode: ThemeMode = themeSelect.value === "light" || themeSelect.value === "dark" ? themeSelect.value : "system";
+  uiPrefs.theme = mode;
+  saveUiPrefs(uiPrefs);
+  applyTheme(mode);
+  syncNativeTheme(mode);
+};
+
+headerSelect.onchange = () => {
+  const style = resolveHeaderStyle(headerSelect.value);
+  uiPrefs.header = style;
+  saveUiPrefs(uiPrefs);
+  applyHeaderStyle(style);
+  void invoke<string>("set_header", { style })
+    .then(actual => {
+      const normalized = resolveHeaderStyle(actual);
+      uiPrefs.header = normalized;
+      saveUiPrefs(uiPrefs);
+      applyHeaderStyle(normalized);
+      headerSelect.value = normalized;
+    })
+    .catch(err => showToast(String(err)));
+};
+
+if (typeof matchMedia === "function") {
+  const media = matchMedia("(prefers-color-scheme: dark)");
+  media.addEventListener("change", () => {
+    if (uiPrefs.theme === "system") applyTheme("system");
+  });
+}
+
+const stopSections = sections(panel);
+el("open").onclick = () => {
+  if (!panel.open) panel.showModal();
+  const scroller = panel.querySelector<HTMLElement>(".kit-scroll");
+  if (scroller) scroller.scrollTop = 0;
+};
+el("finish").onclick = () => panel.close();
+panel.addEventListener("close", () => el("open").focus());
+el("openReleasesBtn").onclick = () => openExternal(RELEASES_URL);
+panelReset.onclick = () => {
+  void invoke<WindowSizeSnapshot>("reset_window")
+    .then(applyWindowSize)
+    .catch(err => showToast(String(err)));
+};
+
+void getVersion()
+  .then(version => {
+    if (version) updatesCtrl.setCurrentVersion(version);
+  })
+  .catch(() => {});
+
+void invoke<DeskSnapshot>("get_desk_state")
+  .then(snap => {
+    if (!snap) return;
+    const style = resolveHeaderStyle(snap.header);
+    uiPrefs.header = style;
+    saveUiPrefs(uiPrefs);
+    applyHeaderStyle(style);
+    headerSelect.value = style;
+    updatesCtrl.setCurrentVersion(snap.current_version);
+    applyWindowSize(snap.window_size);
+  })
+  .catch(() => {});
+
+const stopSizeListen = listen<WindowSizeSnapshot>("window-size-changed", ({ payload }) => {
+  if (payload) applyWindowSize(payload);
+});
+
 function setGain(value: number) {
   gain.valueAsNumber = value;
-  gain.style.setProperty("--fill", (value / Number(gain.max)) * 100 + "%");
+  gainWrap.style.setProperty("--fill", (value / Number(gain.max)) * 100 + "%");
   el("gainValue").textContent = value + "%";
   gain.setAttribute("aria-valuetext", value + "%");
 }
@@ -77,7 +241,12 @@ function cancelReset() {
 function showMenu(open: boolean) {
   menu.hidden = !open;
   device.setAttribute("aria-expanded", String(open));
-  if (open) menu.querySelector<HTMLButtonElement>("button:enabled")?.focus();
+  if (open) {
+    (
+      menu.querySelector<HTMLButtonElement>('button:enabled[aria-checked="true"]') ??
+      menu.querySelector<HTMLButtonElement>("button:enabled")
+    )?.focus();
+  }
 }
 
 function render(s?: Status, incompatible = false) {
@@ -118,10 +287,14 @@ function render(s?: Status, incompatible = false) {
       const duplicate = options.some(([other, label]) => other !== id && title === label);
       const current = id === s?.activeDevice;
       const row = document.createElement("button");
+      row.type = "button";
       row.textContent = (current ? name : title) + (duplicate ? " · " + id.slice(-4) : "");
+      row.setAttribute("role", "menuitemradio");
+      row.setAttribute("aria-checked", String(current));
       row.setAttribute("aria-current", String(current));
       row.disabled = !ready || !!s?.streaming;
       row.onclick = () => {
+        showMenu(false);
         if (!current) void request({ type: "selectDevice", id });
       };
       return row;
@@ -180,7 +353,6 @@ function openBluetooth(privacy: boolean) {
   invoke("open_bluetooth", { privacy }).catch(report);
 }
 
-
 gain.oninput = () => {
   editing = true;
   setGain(gain.valueAsNumber);
@@ -192,6 +364,7 @@ gain.onchange = () => {
 gain.onblur = () => { editing = false; };
 device.onclick = () => showMenu(menu.hidden);
 el("refreshDevices").onclick = () => {
+  showMenu(false);
   device.focus();
   void request({ type: "refreshDevices" });
   const arrow = device.querySelector("svg");
@@ -199,7 +372,10 @@ el("refreshDevices").onclick = () => {
     arrow?.animate([{ opacity: .2 }, { opacity: 1 }], 450);
   }
 };
-el("bluetooth").onclick = () => openBluetooth(status?.connection === "denied");
+el("bluetooth").onclick = () => {
+  showMenu(false);
+  openBluetooth(status?.connection === "denied");
+};
 defaults.onclick = event => {
   if (!confirmingReset && Object.keys(status?.bindings ?? {}).length) {
     event.stopPropagation();
@@ -210,17 +386,43 @@ defaults.onclick = event => {
   cancelReset();
   void request({ type: "resetBindings" });
 };
+menu.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    showMenu(false);
+    device.focus();
+    return;
+  }
+  if (event.key === "Tab") {
+    showMenu(false);
+    return;
+  }
+  const items = Array.from(menu.querySelectorAll<HTMLButtonElement>("button:enabled"));
+  if (!items.length) return;
+  const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    items[(idx + delta + items.length) % items.length]?.focus();
+  } else if (event.key === "Home") {
+    event.preventDefault();
+    items[0]?.focus();
+  } else if (event.key === "End") {
+    event.preventDefault();
+    items[items.length - 1]?.focus();
+  }
+});
 window.addEventListener("blur", () => { showMenu(false); cancelReset(); });
 defaults.onblur = cancelReset;
 document.addEventListener("focusin", event => {
   if (!(event.target as Element).closest(".picker")) showMenu(false);
 });
 document.addEventListener("click", (event) => {
-  if (!device.contains(event.target as Node)) showMenu(false);
+  if (!menu.contains(event.target as Node) && !device.contains(event.target as Node)) showMenu(false);
   if (event.target !== defaults) cancelReset();
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !menu.hidden) {
+  if (event.key === "Escape" && !menu.hidden && !document.querySelector("dialog[open]")) {
     showMenu(false);
     device.focus();
   }
@@ -229,4 +431,11 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) window.clearTimeout(timer);
   else void request();
 });
+window.addEventListener("pagehide", () => {
+  stopWindow();
+  stopSections();
+  updatesCtrl.dispose();
+  void stopSizeListen.then(unlisten => unlisten()).catch(() => {});
+}, { once: true });
+
 void request();

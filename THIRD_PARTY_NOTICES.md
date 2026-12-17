@@ -3,7 +3,7 @@
 应声的原创代码采用 [MIT](LICENSE)。以下项目及其商标、素材和第三方依赖保留各自的许可和权利。
 
 - [无线麦 SayAll](https://github.com/HD838A/remote-mic-app/tree/cc567f01ad4f50051e61ae55b81c18e847bbf806) 的 macOS 代码采用 GPL-3.0-only。开发中对照了 ATVV 会话、HID 用法、Fn 触发、默认键位和遥控器照片。应声使用 Rust、Tauri 和独立 HAL 插件。请勿把上游源码、驱动、照片或专有品牌图标放入 MIT 发行包。上游另有 [品牌许可](https://github.com/HD838A/remote-mic-app/blob/cc567f01ad4f50051e61ae55b81c18e847bbf806/LOGO-LICENSE.md)。
-- [Fesen](https://github.com/Hxgh/fesen) 的界面令牌、窗口布局和更新交互为设计参考，[Tauri Kit](https://github.com/Hxgh/tauri-kit) 提供 `apps/desk/src-tauri/src/kit` 中的窗口、更新解析与平台辅助模块。两者均适用下方 MIT 条款（随附于 `apps/desk/src-tauri/src/kit/LICENSE`）。
+- [Fesen](https://github.com/Hxgh/fesen) 的界面令牌、窗口布局和更新交互为设计参考，[Tauri Kit](https://github.com/Hxgh/tauri-kit) 提供 `apps/desk/src/kit` 与 `apps/desk/src-tauri/src/kit` 中的前端主题/布局/设置面板模块及窗口、生命周期、更新解析与平台辅助模块。两者均适用下方 MIT 条款（随附于 `apps/desk/src/kit/LICENSE` 与 `apps/desk/src-tauri/src/kit/LICENSE`）。
 - 小米、Xiaomi、NFC 标识和输入法名称仅用于标明设备或兼容性。应声由社区独立维护。商标权由相应权利人保留。
 - Rust 和前端依赖分别由根目录及设置端 Cargo.lock、pnpm-lock.yaml 固定。分发时须随附实际引入的第三方许可文本。
 

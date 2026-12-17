@@ -176,9 +176,60 @@ fn contains_arch_token(lower: &str, needle: &str) -> bool {
         .any(|tok| tok == needle)
 }
 
+fn atx_heading(trimmed: &str) -> Option<(usize, &str)> {
+    let level = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if !(1..=6).contains(&level) {
+        return None;
+    }
+    let rest = &trimmed[level..];
+    if rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace()) {
+        Some((level, rest.trim()))
+    } else {
+        None
+    }
+}
+
+fn is_notes_heading(trimmed: &str) -> bool {
+    let Some((_, title)) = atx_heading(trimmed) else {
+        return false;
+    };
+    let bare = title.to_ascii_lowercase();
+    matches!(
+        bare.as_str(),
+        "what's changed" | "whats changed" | "更新内容" | "更新摘要"
+    )
+}
+
+fn boilerplate_heading_level(trimmed: &str) -> Option<usize> {
+    if let Some((level, title)) = atx_heading(trimmed) {
+        let bare = title.to_ascii_lowercase();
+        if matches!(
+            bare.as_str(),
+            "downloads" | "checksums" | "new contributors" | "new contributors:"
+        ) {
+            return Some(level);
+        }
+        return None;
+    }
+    let bare = trimmed.to_ascii_lowercase();
+    if matches!(bare.as_str(), "new contributors" | "new contributors:") {
+        return Some(usize::MAX);
+    }
+    None
+}
+
+fn truncate_chars(text: String, max_chars: usize) -> String {
+    if text.chars().count() > max_chars {
+        text.chars().take(max_chars).collect()
+    } else {
+        text
+    }
+}
+
 pub fn clean_release_notes(raw: &str) -> String {
-    let mut stripped = String::with_capacity(raw.len());
-    let mut rest = raw;
+    let normalized = raw.replace("\r\n", "\n");
+    let mut stripped = String::with_capacity(normalized.len());
+    let mut rest = normalized.as_str();
     while let Some(start) = rest.find("<!--") {
         stripped.push_str(&rest[..start]);
         let after = &rest[start + 4..];
@@ -193,9 +244,42 @@ pub fn clean_release_notes(raw: &str) -> String {
 
     let mut out_lines: Vec<&str> = Vec::new();
     let mut blank_run = 0usize;
+    let mut skip_level: Option<usize> = None;
+    let mut in_fence = false;
     for line in stripped.lines() {
         let t = line.trim();
-        if t.starts_with("**Full Changelog**:") {
+        let lower = t.to_ascii_lowercase();
+        if t.starts_with("```") {
+            in_fence = !in_fence;
+            if skip_level.is_some() {
+                continue;
+            }
+        }
+        if let Some(level) = skip_level {
+            if !in_fence {
+                if let Some((h_level, _)) = atx_heading(t) {
+                    if h_level <= level {
+                        skip_level = None;
+                    } else {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+        }
+        if let Some(level) = (!in_fence).then(|| boilerplate_heading_level(t)).flatten() {
+            skip_level = Some(level);
+            continue;
+        }
+        if t.starts_with("**Full Changelog**:")
+            || t.starts_with("Full Changelog:")
+            || t.contains("Verify checksums against")
+            || lower.starts_with("co-authored-by:")
+            || is_notes_heading(t)
+        {
             continue;
         }
         if t.is_empty() {
@@ -211,5 +295,185 @@ pub fn clean_release_notes(raw: &str) -> String {
     while out_lines.last() == Some(&"") {
         out_lines.pop();
     }
-    out_lines.join("\n")
+    truncate_chars(out_lines.join("\n").trim().to_owned(), 6000)
+}
+
+#[allow(dead_code)]
+pub fn is_unsigned_asset_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("-unsigned") || lower.contains("_unsigned") || lower.contains(".unsigned.")
+}
+
+#[allow(dead_code)]
+pub fn merge_release_notes(entries: &[(String, String)]) -> String {
+    let cleaned: Vec<(&str, String)> = entries
+        .iter()
+        .filter_map(|(tag, raw)| {
+            let body = clean_release_notes(raw);
+            (!body.is_empty()).then_some((tag.as_str(), body))
+        })
+        .collect();
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    if cleaned.len() == 1 {
+        return cleaned
+            .into_iter()
+            .next()
+            .map(|(_, b)| b)
+            .unwrap_or_default();
+    }
+    let mut seen_bullets = std::collections::HashSet::<String>::new();
+    let mut sections = Vec::new();
+    for (tag, body) in cleaned.into_iter().take(6) {
+        let mut kept = Vec::new();
+        for line in body.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                if kept.last().is_some_and(|l: &&str| !l.is_empty()) {
+                    kept.push("");
+                }
+                continue;
+            }
+            if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+                let norm = trimmed[2..].trim().to_owned();
+                if !seen_bullets.insert(norm) {
+                    continue;
+                }
+            }
+            kept.push(line.trim_end());
+        }
+        while kept.last() == Some(&"") {
+            kept.pop();
+        }
+        if !kept.is_empty() {
+            sections.push((tag, kept.join("\n")));
+        }
+    }
+    if sections.is_empty() {
+        return String::new();
+    }
+    if sections.len() == 1 {
+        return sections
+            .into_iter()
+            .next()
+            .map(|(_, b)| b)
+            .unwrap_or_default();
+    }
+    let merged = sections
+        .into_iter()
+        .map(|(tag, body)| format!("### {tag}\n{body}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    truncate_chars(merged, 6000)
+}
+
+#[allow(dead_code)]
+pub fn extract_notes_from_release_html(html: &str) -> String {
+    let Some(body) = extract_markdown_body_slice(html) else {
+        return String::new();
+    };
+    let mut md = String::with_capacity(body.len());
+    let mut i = 0usize;
+    let bytes = body.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let Some(rel_end) = body[i..].find('>') else {
+                break;
+            };
+            let tag = &body[i + 1..i + rel_end];
+            let lower = tag.trim().to_ascii_lowercase();
+            let name = lower
+                .trim_start_matches('/')
+                .split(|c: char| c.is_ascii_whitespace() || c == '/')
+                .next()
+                .unwrap_or("");
+            let is_close = lower.starts_with('/');
+            if is_close {
+                match name {
+                    "code" => md.push('`'),
+                    "p" | "div" | "ul" | "ol" | "pre" => md.push_str("\n\n"),
+                    "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "tr" => {
+                        if !md.ends_with('\n') {
+                            md.push('\n');
+                        }
+                    }
+                    _ => {}
+                }
+            } else {
+                match name {
+                    "br" => md.push('\n'),
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                        if !md.is_empty() && !md.ends_with('\n') {
+                            md.push('\n');
+                        }
+                        md.push_str("### ");
+                    }
+                    "li" => {
+                        if !md.is_empty() && !md.ends_with('\n') {
+                            md.push('\n');
+                        }
+                        md.push_str("- ");
+                    }
+                    "code" => md.push('`'),
+                    _ => {}
+                }
+            }
+            i += rel_end + 1;
+        } else {
+            let next = body[i..]
+                .find('<')
+                .map(|rel| i + rel)
+                .unwrap_or(bytes.len());
+            md.push_str(&unescape_html_entities(&body[i..next]));
+            i = next;
+        }
+    }
+    clean_release_notes(&md)
+}
+
+fn extract_markdown_body_slice(html: &str) -> Option<&str> {
+    let marker = html.find("markdown-body")?;
+    let div_start = html[..marker].rfind("<div")?;
+    let open_end = div_start + html[div_start..].find('>')? + 1;
+    let mut depth = 1usize;
+    let mut pos = open_end;
+    while pos < html.len() {
+        let Some(rel) = html[pos..].find('<') else {
+            break;
+        };
+        let tag_pos = pos + rel;
+        let rest = &html[tag_pos..];
+        let Some(gt_rel) = rest.find('>') else {
+            break;
+        };
+        let tag_inner = &rest[1..gt_rel];
+        let lower = tag_inner.trim_start().to_ascii_lowercase();
+        if lower.starts_with("div")
+            && (lower.len() == 3
+                || lower
+                    .as_bytes()
+                    .get(3)
+                    .is_some_and(|b| b.is_ascii_whitespace()))
+        {
+            depth += 1;
+        } else if lower.starts_with("/div") {
+            depth -= 1;
+            if depth == 0 {
+                return Some(&html[open_end..tag_pos]);
+            }
+        }
+        pos = tag_pos + gt_rel + 1;
+    }
+    None
+}
+
+fn unescape_html_entities(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
 }

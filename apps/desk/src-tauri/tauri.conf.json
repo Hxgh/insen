@@ -28,12 +28,21 @@
       "capabilities": [{
         "identifier": "settings",
         "windows": ["settings"],
-        "permissions": ["core:app:allow-version", "core:window:allow-start-dragging", "core:event:allow-listen", "core:event:allow-unlisten"]
-      }, {
-        "identifier": "windows-controls",
-        "platforms": ["windows"],
-        "windows": ["settings"],
-        "permissions": ["core:window:allow-minimize", "core:window:allow-is-maximized", "core:window:allow-toggle-maximize", "core:window:allow-internal-toggle-maximize", "core:window:allow-close"]
+        "permissions": [
+          "core:default",
+          "core:app:allow-version",
+          "core:window:allow-start-dragging",
+          "core:window:allow-is-fullscreen",
+          "core:window:allow-is-maximized",
+          "core:window:allow-toggle-maximize",
+          "core:window:allow-internal-toggle-maximize",
+          "core:window:allow-minimize",
+          "core:window:allow-close",
+          "core:window:allow-set-theme",
+          "core:window:allow-set-title",
+          "core:event:allow-listen",
+          "core:event:allow-unlisten"
+        ]
       }],
       "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self'; object-src 'none'; base-uri 'none'"
     }

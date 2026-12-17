@@ -6,6 +6,52 @@ pub struct Rect {
     pub height: u32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct Bounds {
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+#[allow(dead_code)]
+pub fn compute_restore(
+    saved: Bounds,
+    monitors: &[Rect],
+    primary_work: Option<Rect>,
+    minimum: (u32, u32),
+) -> (Rect, bool) {
+    let fallback_work = primary_work
+        .or_else(|| monitors.first().copied())
+        .unwrap_or(Rect {
+            x: 0,
+            y: 0,
+            width: 1440,
+            height: 900,
+        });
+    let candidate = Rect {
+        x: saved.x.unwrap_or(0),
+        y: saved.y.unwrap_or(0),
+        width: saved.width,
+        height: saved.height,
+    };
+    let rect = if saved.x.is_some() && saved.y.is_some() && intersects_any(candidate, monitors) {
+        let work = best_work_area(candidate, monitors).unwrap_or(fallback_work);
+        restore(candidate, work, minimum)
+    } else {
+        center_in_work(
+            (
+                candidate.width.max(minimum.0),
+                candidate.height.max(minimum.1),
+            ),
+            fallback_work,
+        )
+    };
+    (rect, saved.maximized)
+}
+
 pub fn restore(saved: Rect, work: Rect, minimum: (u32, u32)) -> Rect {
     let min_w = minimum.0.min(work.width);
     let min_h = minimum.1.min(work.height);

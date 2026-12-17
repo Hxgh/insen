@@ -1,46 +1,39 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { hardenDesktop, isWindowsPlatform, setupWindowChrome } from "./kit/panel";
 
-export const windows = navigator.userAgent.includes("Windows");
+export const windows = isWindowsPlatform();
 
-export function setupWindow() {
-  const root = document.documentElement;
-  root.classList.add(windows ? "os-windows" : "os-macos");
-
-  const syncFocus = () => root.classList.toggle("is-unfocused", !document.hasFocus());
-  syncFocus();
-  window.addEventListener("focus", syncFocus);
-  window.addEventListener("blur", syncFocus);
-
-  if (!windows) return;
-
+export function setupWindow(): () => void {
   const app = getCurrentWindow();
-  const byId = (id: string) => document.getElementById(id)!;
-  const zoom = byId("maximize");
-  byId("caption").hidden = false;
-  byId("minimize").onclick = () => app.minimize();
-  byId("close").onclick = () => app.close();
-  zoom.onclick = () => app.toggleMaximize();
+  const topbar = document.getElementById("topbar")!;
+  const winControls = document.querySelector<HTMLElement>("[data-win-controls]");
 
-  function syncSnapRect() {
-    const rect = zoom.getBoundingClientRect();
-    void invoke("sync_snap_button", {
-      visible: rect.width > 0 && rect.height > 0,
-      x: Math.round(rect.left),
-      y: Math.round(rect.top),
-      width: Math.round(rect.width),
-      height: Math.round(rect.height),
-    }).catch(() => {});
-  }
+  const stopChrome = setupWindowChrome(
+    topbar,
+    {
+      minimize: () => app.minimize(),
+      toggleMaximize: () => app.toggleMaximize(),
+      isMaximized: () => app.isMaximized(),
+      isFullscreen: () => app.isFullscreen(),
+      close: () => app.close(),
+      onResized: cb => app.onResized(cb),
+      onFocusChanged: cb => app.onFocusChanged(({ payload }) => cb(payload)),
+      syncSnapButton: windows ? rect => invoke("sync_snap_button", { rect }) : undefined,
+      onSnapState: windows
+        ? cb => listen<{ hover: boolean; active: boolean }>("win-max-state", ({ payload }) => cb(payload))
+        : undefined,
+    },
+    winControls,
+  );
 
-  async function reflectSize() {
-    const large = await app.isMaximized();
-    root.classList.toggle("win-max-state", large);
-    zoom.setAttribute("aria-label", large ? "还原" : "最大化");
-    zoom.querySelector("path")!.setAttribute("d", large
-      ? "M2.5 2.5v-2h7v7h-2M.5 2.5h7v7h-7Z" : "M.5.5h9v9h-9Z");
-    syncSnapRect();
-  }
-  requestAnimationFrame(() => void reflectSize());
-  void app.onResized(reflectSize);
+  const stopHarden = hardenDesktop({
+    allow: event => !!(event.target as HTMLElement | null)?.closest("[data-shortcut-recording='true']"),
+  });
+
+  return () => {
+    stopChrome();
+    stopHarden();
+  };
 }

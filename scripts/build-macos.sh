@@ -8,12 +8,63 @@ fail() {
   exit 1
 }
 
+skip_frontend=0
+unsigned=0
+notarize_flag=0
+out_dir="dist"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --skip-frontend)
+      skip_frontend=1
+      shift
+      ;;
+    --unsigned)
+      unsigned=1
+      shift
+      ;;
+    --notarize)
+      notarize_flag=1
+      shift
+      ;;
+    --out-dir)
+      [[ $# -ge 2 && -n "$2" ]] || fail "缺少 --out-dir 参数值。"
+      out_dir="$2"
+      shift 2
+      ;;
+    *)
+      fail "用法: bash scripts/build-macos.sh [--skip-frontend] [--unsigned] [--notarize] [--out-dir <dir>]"
+      ;;
+  esac
+done
+
 [[ "$(uname -sm)" == "Darwin arm64" ]] || fail "请在 Apple Silicon Mac 上构建。"
 export MACOSX_DEPLOYMENT_TARGET=14.0
 desk=apps/desk/src-tauri
 version=$(plutil -extract version raw "$desk/tauri.conf.json")
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "无效的版本号 $version"
-name="Insen-$version-arm64.dmg"
+
+if [[ "$unsigned" -eq 1 ]]; then
+  [[ "$notarize_flag" -eq 0 ]] || fail "--unsigned 与 --notarize 不能同时使用。"
+  identity="-"
+  installer_identity=""
+  name="Insen-$version-arm64-unsigned.dmg"
+else
+  identity="${APP_SIGN_IDENTITY:--}"
+  installer_identity="${INSTALLER_SIGN_IDENTITY:-}"
+  name="Insen-$version-arm64.dmg"
+fi
+
+notarize=0
+if [[ "$notarize_flag" -eq 1 ]]; then
+  [[ "$identity" != "-" ]] || fail "--notarize 需要非临时的 APP_SIGN_IDENTITY。"
+  [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]] || \
+    fail "--notarize 需要设置 APPLE_ID、APPLE_APP_PASSWORD 和 APPLE_TEAM_ID。"
+  notarize=1
+elif [[ "$unsigned" -eq 0 && "$identity" != "-" && -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+  notarize=1
+fi
+
 for manifest in Cargo.toml "$desk/Cargo.toml"; do
   [[ "$(awk -F'"' '/^version =/{print $2; exit}' "$manifest")" == "$version" ]] || fail "$manifest 版本不匹配"
 done
@@ -25,8 +76,10 @@ done
 driver_version=$(plutil -extract CFBundleShortVersionString raw apps/driver/Info.plist)
 [[ "$driver_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "无效的驱动版本号"
 
-pnpm -C apps/desk install --frozen-lockfile
-pnpm -C apps/desk build
+if [[ "$skip_frontend" -eq 0 ]]; then
+  pnpm -C apps/desk install --frozen-lockfile
+  pnpm -C apps/desk build
+fi
 cargo build --release --locked -p insen-core -p insen-driver
 cargo build --release --features custom-protocol --locked --manifest-path "$desk/Cargo.toml"
 
@@ -62,7 +115,6 @@ done
 
 links=$(otool -L "$app/Contents/MacOS/insen-core")
 [[ "$links" != *WebKit.framework* ]] || fail "常驻进程不应链接 WebKit。"
-identity="${APP_SIGN_IDENTITY:--}"
 sign=(--force --sign "$identity")
 if [[ "$identity" != "-" ]]; then
   sign+=(--options runtime --timestamp)
@@ -88,11 +140,20 @@ pkgbuild --root "$root" --install-location / --ownership recommended \
   --component-plist scripts/components.plist --identifier io.insen.driver.pkg \
   --version "$driver_version" "$work/Driver.pkg"
 product=(--distribution scripts/Distribution.xml --package-path "$work")
-if [[ -n "${INSTALLER_SIGN_IDENTITY:-}" ]]; then
-  product+=(--sign "$INSTALLER_SIGN_IDENTITY" --timestamp)
+if [[ -n "$installer_identity" ]]; then
+  product+=(--sign "$installer_identity" --timestamp)
 fi
 productbuild "${product[@]}" "$app/Contents/Resources/InsenDriver.pkg"
 sign_bundle "$app" "$version"
+
+if [[ "$notarize" -eq 1 ]]; then
+  ditto -c -k --keepParent "$app" "$work/Insen.zip"
+  xcrun notarytool submit "$work/Insen.zip" \
+    --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+  xcrun stapler staple "$app"
+  xcrun stapler validate "$app"
+fi
+
 ln -s /Applications "$work/image/Applications"
 hdiutil create -volname Insen -srcfolder "$work/image" -format UDZO "$work/$name"
 if [[ "$identity" != "-" ]]; then
@@ -100,17 +161,24 @@ if [[ "$identity" != "-" ]]; then
 fi
 hdiutil verify "$work/$name"
 
-[[ ! -L dist ]] || fail "dist 是符号链接，已取消覆盖。"
-mkdir -p dist
+if [[ "$notarize" -eq 1 ]]; then
+  xcrun notarytool submit "$work/$name" \
+    --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+  xcrun stapler staple "$work/$name"
+  xcrun stapler validate "$work/$name"
+fi
+
+[[ ! -L "$out_dir" ]] || fail "$out_dir 是符号链接，已取消覆盖。"
+mkdir -p "$out_dir"
 for bundle in "$app" "$driver"; do
-  old="dist/${bundle##*/}"
+  old="$out_dir/${bundle##*/}"
   if [[ -e "$old" || -L "$old" ]]; then
     [[ ! -L "$old" && "$(plutil -extract CFBundleIdentifier raw "$old/Contents/Info.plist")" == \
       "$(plutil -extract CFBundleIdentifier raw "$bundle/Contents/Info.plist")" ]] ||
       fail "无法确认 $old 属于应声，已取消覆盖。"
   fi
 done
-rm -rf dist/Insen.app dist/Insen.driver
-mv "$app" "$driver" "$work/$name" dist/
-node scripts/manifest.mjs
-printf '%s\n' "dist/Insen.app" "dist/Insen.driver" "dist/$name"
+rm -rf "$out_dir/Insen.app" "$out_dir/Insen.driver"
+mv "$app" "$driver" "$work/$name" "$out_dir/"
+node scripts/manifest.mjs --out-dir "$out_dir" --asset "$name"
+printf '%s\n' "$out_dir/Insen.app" "$out_dir/Insen.driver" "$out_dir/$name"
