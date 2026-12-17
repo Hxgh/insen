@@ -5,6 +5,7 @@
 *::-webkit-scrollbar-thumb { background-color: var(--kit-border); border-radius: 9999px; }
 *::-webkit-scrollbar-thumb:hover { background-color: var(--kit-muted); }
 
+:where(.kit-btn, .kit-icon-btn, .kit-select select):focus-visible,
 :where(.kit-bar, .kit-dialog, .kit-menu) :where(button, select, input, a[href], [tabindex]):focus-visible {
   outline: 2px solid color-mix(in srgb, var(--kit-text) 38%, transparent);
   outline-offset: 2px;

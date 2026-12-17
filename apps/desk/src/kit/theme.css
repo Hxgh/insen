@@ -1,5 +1,6 @@
 :root {
   color-scheme: light dark;
+  accent-color: var(--kit-text);
   --kit-paper: #fafafa;
   --kit-ink: #0a0a0a;
   --kit-bg: light-dark(var(--kit-paper), #090909);
@@ -13,7 +14,7 @@
   --kit-edge: light-dark(#d4d4d4, #333333);
   --kit-muted: light-dark(#6b6b6b, #8f8f8f);
   --kit-faint: light-dark(#808080, #666666);
-  --kit-good: light-dark(var(--kit-ink), #f5f5f5);
+  --kit-good: var(--kit-text);
   --kit-warn: light-dark(#8a5a00, #c99738);
   --kit-bad: light-dark(#b91c1c, #e05d5d);
   --kit-win-close: #c42b1c;
@@ -37,6 +38,7 @@
 }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
+::selection { background-color: color-mix(in srgb, var(--kit-text) 20%, transparent); }
 @media (prefers-reduced-motion: reduce) {
   :root { --kit-dur: 0ms; }
 }

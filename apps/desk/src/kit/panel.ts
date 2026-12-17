@@ -48,8 +48,10 @@ export function sections(panel: HTMLElement) {
   const events = new AbortController();
   const options = { signal: events.signal };
   links.forEach((link, i) => link.addEventListener("click", () => {
+    const block = blocks[i];
+    if (!block) return;
     pane.scrollTo({
-      top: pane.scrollTop + blocks[i].getBoundingClientRect().top - pane.getBoundingClientRect().top - 20,
+      top: pane.scrollTop + block.getBoundingClientRect().top - pane.getBoundingClientRect().top - 20,
       behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
     });
   }, options));
