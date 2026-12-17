@@ -1,0 +1,17 @@
+{
+  "app": {
+    "windows": [{
+      "label": "settings",
+      "title": "应声",
+      "width": 620,
+      "height": 520,
+      "minWidth": 550,
+      "minHeight": 460,
+      "maximizable": true,
+      "center": true,
+      "decorations": false,
+      "shadow": true
+    }]
+  },
+  "bundle": { "icon": ["icons/icon.ico"] }
+}

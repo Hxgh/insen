@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>io.insen.app</string>
+    <key>CFBundleExecutable</key>
+    <string>insen-core</string>
+    <key>CFBundleName</key>
+    <string>应声</string>
+    <key>CFBundleDisplayName</key>
+    <string>应声</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleIconFile</key>
+    <string>icon.icns</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.3.3</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSSupportsAutomaticTermination</key>
+    <false/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>识别系统已连接的蓝牙遥控器，接收麦克风声音。</string>
+    <key>NSBluetoothPeripheralUsageDescription</key>
+    <string>识别系统已连接的蓝牙遥控器，接收麦克风声音。</string>
+    <key>NSInputMonitoringUsageDescription</key>
+    <string>读取已连接遥控器的按键，用于触发你设置的快捷键。</string>
+</dict>
+</plist>

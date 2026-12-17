@@ -1,0 +1,31 @@
+[package]
+name = "insen-core"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "insen_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "insen-core"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-core-bluetooth = "0.3.2"
+objc2-foundation = "0.3.2"
+dispatch2 = "0.3.1"
+block2 = "0.6.2"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSImage", "NSWorkspace", "NSResponder", "NSView", "NSCell", "NSRunningApplication", "NSEvent", "libc", "objc2-core-foundation", "block2"] }
+
+[dev-dependencies]
+tempfile = "3"

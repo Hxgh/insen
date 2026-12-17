@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>应声</title>
+  </head>
+  <body>
+    <header data-tauri-drag-region>
+      <h1>
+        <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
+          <path fill="currentColor" stroke="none" fill-rule="evenodd" transform="translate(27.08 33.62) rotate(-19)" d="M-4.90 -21.78H4.90A3.45 3.45 0 0 1 8.35 -18.33V18.33A3.45 3.45 0 0 1 4.90 21.78H-4.90A3.45 3.45 0 0 1 -8.35 18.33V-18.33A3.45 3.45 0 0 1 -4.90 -21.78ZM0 -16.34A3.45 3.45 0 1 0 0 -9.44A3.45 3.45 0 1 0 0 -16.34Z"/>
+          <path fill="none" stroke="currentColor" stroke-width="4.17" stroke-linecap="round" d="M37.19 14.19A16.52 16.52 0 0 1 39.53 28.22"/>
+          <path fill="none" stroke="currentColor" stroke-width="4.17" stroke-linecap="round" d="M44.32 9.20A25.23 25.23 0 0 1 47.91 30.62"/>
+        </svg>
+        应声
+      </h1>
+      <span id="state" role="status"></span>
+      <button id="version" class="link" aria-haspopup="dialog" title="检查更新" hidden></button>
+      <div id="caption" hidden>
+        <button id="minimize" aria-label="最小化"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></button>
+        <button id="maximize" aria-label="最大化"><svg viewBox="0 0 10 10"><path d="M.5.5h9v9h-9Z"/></svg></button>
+        <button id="close" aria-label="关闭"><svg viewBox="0 0 10 10"><path d="m1 1 8 8m0-8-8 8"/></svg></button>
+      </div>
+    </header>
+    <main>
+      <div id="remote"></div>
+      <div class="settings" id="settings">
+        <div class="identity">
+          <div class="line">
+            <div class="picker">
+              <h2><button id="device" aria-expanded="false" aria-controls="actions">
+                <span id="name">遥控器</span>
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path stroke-width="1.6" d="m3 6 5 5 5-5"/></svg>
+              </button></h2>
+              <div id="actions" hidden>
+                <div id="devices"></div>
+                <button id="refreshDevices">重新识别</button>
+                <button id="bluetooth">蓝牙设置…</button>
+              </div>
+            </div>
+            <span id="battery" hidden>
+              <svg viewBox="0 0 23 12" aria-hidden="true">
+                <rect x=".5" y=".5" width="19" height="11" rx="3"/>
+                <path d="M21.5 4.5v3"/>
+                <rect id="charge" x="2.5" y="2.5" height="7" rx="1"/>
+              </svg>
+              <span id="percent"></span>
+            </span>
+            <button class="link" id="action" hidden></button>
+          </div>
+          <span id="detail" hidden></span>
+        </div>
+
+        <section class="audio" aria-label="麦克风">
+          <div class="row" id="driver" hidden>
+            <span id="driverMessage" role="status"></span>
+            <button class="link" id="driverAction"></button>
+          </div>
+          <div class="row">
+            <span>输入电平</span>
+            <div id="meter" role="meter" aria-label="输入电平" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
+          </div>
+          <label class="row" for="gain">
+            <span>增益</span>
+            <input id="gain" type="range" min="0" max="400" step="5" value="100" disabled />
+            <output for="gain" id="gainValue">100%</output>
+          </label>
+        </section>
+
+        <section class="mapping" aria-label="按键设置">
+          <div class="line">
+            <div class="key-title">
+              <label for="capture" id="keyName">语音键</label>
+              <button id="voiceHelp" aria-label="如何使用语音输入" aria-expanded="false" aria-controls="voiceTip" hidden>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6v.3" stroke-width="1.7"/></svg>
+              </button>
+              <div id="voiceTip" hidden>
+                <p>在微信输入法（推荐）、豆包输入法或其他听写工具中，选择「应声 Insen」作为麦克风，并设置相同的语音快捷键。</p>
+                <p>微信输入法 → 语音输入，<span id="voiceGuide"></span></p>
+              </div>
+            </div>
+            <button id="showKeys" class="link" aria-controls="overview">全部按键</button>
+          </div>
+          <div id="recorder">
+            <select id="mode" aria-label="触发方式" hidden>
+              <option value="hold">按住</option>
+              <option value="tap">点按</option>
+            </select>
+            <button id="capture" disabled>录入快捷键</button>
+            <button id="fn" title="添加 Fn 修饰键" hidden>+ Fn</button>
+            <button id="restoreVoice" class="link" hidden>恢复 Fn</button>
+            <button id="reset" title="清除快捷键" aria-label="清除快捷键" hidden>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
+            </button>
+          </div>
+          <div id="mappingNotice" role="status" hidden>
+            <span id="hint"></span>
+            <button class="link" id="resolve" hidden></button>
+          </div>
+        </section>
+      </div>
+      <section id="overview" hidden>
+        <div class="line"><h2>全部按键</h2><button class="link" id="backToSettings">返回设置</button></div>
+        <div id="keyList"></div>
+        <button class="link" id="defaults">恢复默认按键</button>
+      </section>
+    </main>
+    <dialog id="updates" aria-labelledby="updateTitle">
+      <h2 id="updateTitle"></h2>
+      <p id="notes"></p>
+      <progress id="progress" max="100" aria-label="更新进度" hidden></progress>
+      <div class="line">
+        <button id="later">关闭</button>
+        <button id="cancelUpdate" hidden>取消下载</button>
+        <button id="updateAction"></button>
+      </div>
+    </dialog>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

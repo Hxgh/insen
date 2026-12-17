@@ -1,0 +1,51 @@
+:root {
+  color-scheme: light dark;
+
+  /* 原色 */
+  --paper: #fafafa;
+  --soot: #101010;
+  --white: #fff;
+
+  /* 字号与尺寸 */
+  --fs-sm: 14px;
+  --fs-md: 15px;
+  --fs-lg: 19px;
+  --btn-md: 32px;
+  --radius-sm: 6px;
+  --radius: 10px;
+  font: var(--fs-md)/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-text-size-adjust: 100%;
+
+  /* 浅色 */
+  --bg: var(--paper);
+  --surface: var(--white);
+  --elevated: var(--white);
+  --soft: #efefef;
+  --line: #e5e5e5;
+  --line-strong: #d2d2d2;
+  --ink: #1c1c1c;
+  --muted: #656565;
+  --shadow: 0 4px 16px rgb(0 0 0 / 8%);
+  --remote-body: #e2e2e2;
+  --remote-key: #303030;
+  --remote-edge: #c9c9c9;
+}
+
+/* 深色 */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: var(--soot);
+    --surface: #191919;
+    --elevated: #202020;
+    --soft: #292929;
+    --line: #2b2b2b;
+    --line-strong: #424242;
+    --ink: #efefef;
+    --muted: #a5a5a5;
+    --shadow: 0 6px 20px rgb(0 0 0 / 24%);
+    --remote-body: #696969;
+    --remote-key: #181818;
+    --remote-edge: #797979;
+  }
+}

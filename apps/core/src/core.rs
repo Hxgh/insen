@@ -1,0 +1,429 @@
+use crate::{
+    bindings::{Binding, Bindings, Button},
+    bluetooth::Event,
+    config::{Config, MAX_GAIN},
+};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, Sender},
+    },
+    time::Duration,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum CoreCommand {
+    Status,
+    RefreshDevices,
+    SelectDevice {
+        id: String,
+    },
+    SetGain {
+        percent: u16,
+    },
+    SetBinding {
+        button: Button,
+        binding: Option<Binding>,
+    },
+    ResetBindings,
+    #[cfg(target_os = "macos")]
+    UseAsInput,
+    RetryMapping,
+    AuthorizeMapping,
+}
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoreStatus {
+    pub connection: String,
+    pub device_name: Option<String>,
+    pub model: Option<String>,
+    pub battery: Option<u8>,
+    pub saved: bool,
+    #[serde(default)]
+    pub devices: Vec<(String, String)>,
+    #[serde(default)]
+    pub active_device: Option<String>,
+    pub streaming: bool,
+    pub mic_available: bool,
+    #[serde(default)]
+    pub default_input: Option<bool>,
+    pub level: u8,
+    pub gain: u16,
+    pub bindings: Bindings,
+    pub mapping: String,
+    #[serde(default)]
+    pub blocked_buttons: Vec<Button>,
+    #[serde(default)]
+    pub pressed: Vec<Button>,
+    #[serde(default)]
+    pub last_press: Option<(u32, Button)>,
+}
+
+struct Shared {
+    #[cfg(target_os = "macos")]
+    last_probe: Mutex<Option<std::time::Instant>>,
+    dir: PathBuf,
+    config: Mutex<Config>,
+    status: Mutex<CoreStatus>,
+    events: Sender<Event>,
+    select_device: fn(Option<String>),
+    refresh: fn(),
+}
+
+#[derive(Clone)]
+pub struct Core(Arc<Shared>);
+
+impl Core {
+    pub fn new(
+        dir: PathBuf,
+        select_device: fn(Option<String>),
+        refresh: fn(),
+    ) -> Result<(Self, Receiver<Event>)> {
+        let config = Config::load(&dir)?;
+        let status = CoreStatus {
+            connection: "disconnected".into(),
+            saved: config.preferred_device_id.is_some(),
+            model: config.preferred_model.clone(),
+            gain: config.gain_percent,
+            bindings: config.bindings.clone(),
+            mapping: "offline".into(),
+            ..CoreStatus::default()
+        };
+        let (events, rx) = mpsc::channel();
+        Ok((
+            Self(Arc::new(Shared {
+                #[cfg(target_os = "macos")]
+                last_probe: Mutex::new(None),
+                dir,
+                config: Mutex::new(config),
+                status: Mutex::new(status),
+                events,
+                select_device,
+                refresh,
+            })),
+            rx,
+        ))
+    }
+
+    pub fn events(&self) -> Sender<Event> {
+        self.0.events.clone()
+    }
+
+    pub fn preferred(&self) -> Option<String> {
+        self.0.config.lock().unwrap().preferred_device_id.clone()
+    }
+
+    pub fn status(&self) -> CoreStatus {
+        self.0.status.lock().unwrap().clone()
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn gain(&self) -> u16 {
+        self.0.status.lock().unwrap().gain
+    }
+
+    pub(crate) fn update(&self, change: impl FnOnce(&mut CoreStatus)) {
+        let mut status = self.0.status.lock().unwrap();
+        let old = (
+            status.streaming,
+            status.mic_available,
+            status.connection.clone(),
+        );
+        change(&mut status);
+        if old.0 != status.streaming || old.1 != status.mic_available || old.2 != status.connection
+        {
+            drop(status);
+            (self.0.refresh)();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn level(&self, value: u8) {
+        self.0.status.lock().unwrap().level = value;
+    }
+
+    fn configure(&self, edit: impl FnOnce(&mut Config)) -> Result<()> {
+        let mut current = self.0.config.lock().unwrap();
+        let mut next = current.clone();
+        edit(&mut next);
+        next.save(&self.0.dir)?;
+        let mut status = self.0.status.lock().unwrap();
+        status.gain = next.gain_percent;
+        status.bindings.clone_from(&next.bindings);
+        status.saved = next.preferred_device_id.is_some();
+        status.model.clone_from(&next.preferred_model);
+        *current = next;
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn remember(&self, id: String, model: Option<String>) -> Result<()> {
+        if self.preferred().as_ref() != Some(&id) || self.status().model != model {
+            self.configure(|c| {
+                c.preferred_device_id = Some(id);
+                c.preferred_model = model;
+            })?;
+        }
+        Ok(())
+    }
+
+    pub fn execute(&self, command: CoreCommand) -> Result<CoreStatus> {
+        #[cfg(target_os = "macos")]
+        let polling = matches!(command, CoreCommand::Status);
+        match command {
+            CoreCommand::Status => {}
+            CoreCommand::RefreshDevices => (self.0.select_device)(None),
+            #[cfg(target_os = "macos")]
+            CoreCommand::UseAsInput => crate::output::use_as_input().map_err(anyhow::Error::msg)?,
+            CoreCommand::SelectDevice { id } => {
+                let status = self.status();
+                anyhow::ensure!(
+                    status.connection == "ready"
+                        && !status.streaming
+                        && status.devices.iter().any(|(candidate, _)| candidate == &id),
+                    "遥控器当前不可用"
+                );
+                if status.active_device.as_ref() != Some(&id) {
+                    (self.0.select_device)(Some(id));
+                }
+            }
+            CoreCommand::SetGain { percent } => {
+                self.configure(|c| c.gain_percent = percent.min(MAX_GAIN))?;
+            }
+            CoreCommand::SetBinding { .. } | CoreCommand::ResetBindings => {
+                if let CoreCommand::SetBinding { button, binding } = command {
+                    anyhow::ensure!(binding.as_ref().is_none_or(Binding::valid), "无效快捷键");
+                    self.configure(|c| c.set_binding(button, binding))?;
+                } else {
+                    self.configure(Config::reset_bindings)?;
+                }
+                self.update(|s| {
+                    s.mapping = if s.connection == "ready" {
+                        "pending"
+                    } else {
+                        "offline"
+                    }
+                    .into()
+                });
+                self.0.events.send(Event::UpdateMapping)?;
+            }
+            CoreCommand::RetryMapping => self.0.events.send(Event::UpdateMapping)?,
+            CoreCommand::AuthorizeMapping => {
+                #[cfg(target_os = "macos")]
+                crate::mapping::authorize(self.clone());
+            }
+        }
+        let status = self.status();
+        #[cfg(target_os = "macos")]
+        if status.connection == "ready" && !status.streaming {
+            let mut probe = self.0.last_probe.lock().unwrap();
+            if polling && probe.is_some_and(|time| time.elapsed() < Duration::from_secs(1)) {
+                return Ok(status);
+            }
+            *probe = Some(std::time::Instant::now());
+            drop(probe);
+            if (status.mapping == "accessibility" && crate::shortcut::allowed())
+                || (status.mapping == "input"
+                    && crate::voicekey::input_allowed()
+                    && !status.blocked_buttons.is_empty())
+            {
+                self.update(|s| s.mapping = "pending".into());
+                self.0.events.send(Event::UpdateMapping)?;
+            }
+            let input = crate::output::default_input();
+            self.update(|s| {
+                if s.connection == "ready" && !s.streaming {
+                    s.default_input = input;
+                    s.mic_available = input.is_some();
+                }
+            });
+            return Ok(self.status());
+        }
+        Ok(status)
+    }
+
+    pub fn shutdown(&self) {
+        let (done, wait) = mpsc::channel();
+        if self.0.events.send(Event::Shutdown(done)).is_ok() {
+            let _ = wait.recv_timeout(Duration::from_secs(2));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_rejects_unknown_devices_and_keeps_preferences_until_handshake() {
+        let tmp = tempfile::tempdir().unwrap();
+        let new = || Core::new(tmp.path().to_owned(), |_| {}, || {}).unwrap();
+        let (core, events) = new();
+        if cfg!(target_os = "macos") {
+            assert_eq!(core.status().bindings, Config::default().bindings);
+        } else {
+            assert!(core.status().bindings.is_empty());
+        }
+        core.remember("remote".into(), Some("RC003".into()))
+            .unwrap();
+        core.execute(CoreCommand::SetGain { percent: 900 }).unwrap();
+        core.execute(CoreCommand::SetBinding {
+            button: Button::Voice,
+            binding: Some(Binding::native_fn()),
+        })
+        .unwrap();
+        assert!(matches!(events.recv().unwrap(), Event::UpdateMapping));
+        assert_eq!(new().0.preferred().as_deref(), Some("remote"));
+        assert_eq!(new().0.status().model.as_deref(), Some("RC003"));
+        core.update(|s| {
+            s.connection = "ready".into();
+            s.devices = vec![("other".into(), "MI RC".into())];
+        });
+        let select = |id: &str| core.execute(CoreCommand::SelectDevice { id: id.into() });
+        assert!(select("unknown").is_err());
+        assert!(select("other").is_ok());
+        core.update(|s| s.streaming = true);
+        assert!(select("other").is_err());
+        let saved = new().0.status();
+        assert_eq!(saved.gain, MAX_GAIN);
+        assert!(saved.saved);
+        assert_eq!(saved.model.as_deref(), Some("RC003"));
+        assert_eq!(saved.bindings[&Button::Voice], Binding::native_fn());
+    }
+
+    #[test]
+    fn migrate_legacy_fn_then_remove_it_permanently() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("config.json"),
+            r#"{"voice_key":true,"gain_percent":135}"#,
+        )
+        .unwrap();
+        let (core, _rx) = Core::new(tmp.path().to_owned(), |_| {}, || {}).unwrap();
+        assert_eq!(core.status().bindings[&Button::Voice], Binding::native_fn());
+        core.execute(CoreCommand::SetBinding {
+            button: Button::Voice,
+            binding: None,
+        })
+        .unwrap();
+        let next = Config::load(tmp.path()).unwrap();
+        assert!(!next.bindings.contains_key(&Button::Voice));
+        assert_eq!(next.gain_percent, 135);
+    }
+
+    #[test]
+    fn upgrade_empty_bindings_and_remember_cleared_preset() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("config.json"),
+            r#"{"preferred_model":"RC003","preferred_device_id":"remote","bindings":{}}"#,
+        )
+        .unwrap();
+        let (core, _rx) = Core::new(tmp.path().to_owned(), |_| {}, || {}).unwrap();
+        let status = core.status();
+        assert_eq!(status.bindings, Config::default().bindings);
+        assert_eq!(status.model.as_deref(), Some("RC003"));
+        core.execute(CoreCommand::SetBinding {
+            button: Button::Voice,
+            binding: None,
+        })
+        .unwrap();
+        core.execute(CoreCommand::SetGain { percent: 120 }).unwrap();
+        let reloaded = Config::load(tmp.path()).unwrap();
+        assert!(!reloaded.bindings.contains_key(&Button::Voice));
+        assert_eq!(reloaded.preferred_device_id.as_deref(), Some("remote"));
+    }
+
+    #[test]
+    fn preserve_explicit_opt_out_and_existing_shortcuts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let load = |json: &str| {
+            std::fs::write(tmp.path().join("config.json"), json).unwrap();
+            Config::load(tmp.path()).unwrap().bindings
+        };
+        assert!(!load(r#"{"voice_key":false}"#).contains_key(&Button::Voice));
+        let other = load(r#"{"bindings":{"home":{"keys":[55,8],"mode":"tap"}}}"#);
+        assert_eq!(other[&Button::Home].keys, [55, 8]);
+        assert_eq!(
+            other.get(&Button::Voice),
+            Config::default().bindings.get(&Button::Voice)
+        );
+        let custom = load(r#"{"bindings":{"voice":{"keys":[62,49],"mode":"tap"}}}"#);
+        assert_eq!(custom[&Button::Voice].keys, [62, 49]);
+        assert_eq!(custom[&Button::Voice].mode, crate::bindings::Mode::Tap);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn presets_are_valid_and_cleared_buttons_stay_cleared() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        assert_eq!(config.bindings.len(), 6);
+        assert!(config.bindings.values().all(Binding::valid));
+        config.set_binding(Button::Back, None);
+        config.save(tmp.path()).unwrap();
+        assert_eq!(Config::load(tmp.path()).unwrap().bindings, config.bindings);
+    }
+
+    #[test]
+    fn reset_keys_restores_only_platform_defaults_in_one_update() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.set_binding(Button::Voice, None);
+        config.set_binding(Button::Home, Some(Binding::native_fn()));
+        config.preferred_device_id = Some("remote".into());
+        config.preferred_model = Some("RC003".into());
+        config.gain_percent = 165;
+        config.save(tmp.path()).unwrap();
+        let (core, rx) = Core::new(tmp.path().to_owned(), |_| {}, || {}).unwrap();
+        core.update(|s| s.connection = "ready".into());
+        let cmd = serde_json::from_str(r#"{"type":"resetBindings"}"#).unwrap();
+        let status = core.execute(cmd).unwrap();
+        assert_eq!(status.mapping, "pending");
+        assert!(matches!(rx.try_recv(), Ok(Event::UpdateMapping)));
+        assert!(rx.try_recv().is_err());
+        let saved = Config::load(tmp.path()).unwrap();
+        assert_eq!(status.bindings, Config::default().bindings);
+        assert_eq!(saved.bindings, status.bindings);
+        assert_eq!(saved.gain_percent, 165);
+        assert_eq!(saved.preferred_device_id.as_deref(), Some("remote"));
+        assert_eq!(saved.preferred_model.as_deref(), Some("RC003"));
+    }
+
+    #[test]
+    fn mapping_commands_validate_before_writing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _rx) = Core::new(tmp.path().to_owned(), |_| {}, || {}).unwrap();
+        let command: CoreCommand = serde_json::from_str(
+            r#"{"type":"setBinding","button":"volumeUp","binding":{"mode":"tap","keys":[63,49]}}"#,
+        )
+        .unwrap();
+        let status = core.execute(command).unwrap();
+        assert_eq!(status.bindings[&Button::VolumeUp].keys, [63, 49]);
+        let bad = Binding {
+            keys: vec![127],
+            ..Binding::native_fn()
+        };
+        assert!(
+            core.execute(CoreCommand::SetBinding {
+                button: Button::VolumeUp,
+                binding: Some(bad)
+            })
+            .is_err()
+        );
+        assert_eq!(core.status().bindings, status.bindings);
+    }
+
+    #[test]
+    fn write_failure_does_not_change_live_gain() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = Core::new(tmp.path().join("absent"), |_| {}, || {}).unwrap();
+        assert!(core.execute(CoreCommand::SetGain { percent: 0 }).is_err());
+        assert_eq!(core.gain(), 100);
+    }
+}
