@@ -20,12 +20,41 @@ svg.handset {
   stroke-width: 2.5;
 }
 .handset .legend { stroke: var(--remote-legend); stroke-width: 2.6; pointer-events: none; }
-.handset.pro .top .cap { fill: var(--remote-body); stroke: var(--kit-text); }
-.handset.pro .top .legend { stroke: var(--kit-text); }
 .handset [data-key="tv"] .legend { stroke-width: 2; }
 .handset .center .cap { stroke: var(--remote-body); }
 .handset .direction .legend { stroke-width: 4.5; opacity: .55; }
-.handset .indicator { pointer-events: none; fill: none; stroke: none; stroke-width: 2; }
-.handset [aria-pressed="true"] .indicator { stroke: var(--kit-text); }
-.handset .center[aria-pressed="true"] .indicator { stroke: var(--remote-legend); }
-.handset .down .indicator { stroke-width: 4; }
+
+/* Silver face and charcoal controls are product colors in both appearances. */
+.handset.pro {
+  --remote-body: #cfcecd;
+  --remote-edge: #b9b8b7;
+  --remote-key: #323232;
+  --remote-legend: #dedddc;
+  --print: #282828;
+}
+.pro .body { stroke-width: 1.3; }
+.pro .legend { stroke-width: 1.65; }
+.pro .top .cap { fill: var(--remote-body); stroke: var(--print); stroke-width: 1.15; }
+.pro .top .legend { stroke: var(--print); stroke-width: 1.85; }
+.pro .pad, .pro .round .cap, .pro .center .cap, .pro .bridge {
+  stroke: #151515;
+  stroke-width: 1.6;
+}
+.pro .center .cap { fill: #373737; stroke-width: 2; }
+.pro .direction .legend { stroke: #0c0c0c; stroke-width: 2.1; opacity: 1; }
+.pro .bridge { fill: #242424; }
+.pro .rocker .cap { fill: transparent; }
+.pro .end { fill: var(--remote-key); pointer-events: none; }
+.handset.pro [data-key="tv"] .legend { stroke-width: 1.7; }
+.pro .nfc { fill: var(--print); opacity: 1; }
+.pro .wordmark { stroke: var(--print); opacity: 1; stroke-linecap: butt; }
+.handset .feedback {
+  pointer-events: none;
+  opacity: 0;
+  fill: var(--remote-legend);
+  transition: opacity var(--kit-dur) var(--kit-ease);
+}
+.handset.pro .top .feedback { fill: var(--print); }
+.handset .preview .feedback { opacity: .12; }
+.handset [data-key]:focus-visible .feedback { opacity: .22; }
+.handset [data-key]:is(.down, :active) .feedback { opacity: .32; transition-duration: 45ms; }

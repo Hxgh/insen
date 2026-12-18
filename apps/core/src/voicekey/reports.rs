@@ -253,6 +253,42 @@ mod tests {
     }
 
     #[test]
+    fn home_report_previews_and_triggers_the_desktop_chord_once() {
+        use crate::{bindings::Presses, config::Config};
+        use std::time::{Duration, Instant};
+
+        let (tx, rx) = mpsc::channel();
+        let session = Session {
+            bound: Button::ALL.to_vec(),
+            down: RefCell::new(Vec::new()),
+            notify: Box::new(move |keys| tx.send(keys).unwrap()),
+            status: Arc::new(AtomicU8::new(ACTIVE)),
+            capacity: 64,
+        };
+        session.update(1, &[1, 0x4a, 0, 0, 0, 0, 0]);
+        session.update(1, &[0x4a, 0, 0, 0, 0, 0]);
+        let report = rx.try_recv().unwrap().unwrap();
+        assert_eq!(report, [Button::Home]);
+        assert!(rx.try_recv().is_err());
+
+        let mut presses = Presses::default();
+        let bindings = Config::default().bindings;
+        let start = Instant::now();
+        presses.change(&report, start);
+        let (keys, delay) = presses.current(&bindings, start);
+        assert_eq!(keys, [63, 103]);
+        assert_eq!(delay, Some(Duration::from_millis(45)));
+        assert!(
+            presses
+                .current(&bindings, start + delay.unwrap())
+                .0
+                .is_empty()
+        );
+        session.update(1, &[0; 6]);
+        assert_eq!(rx.try_recv().unwrap(), Some(vec![]));
+    }
+
+    #[test]
     fn report_snapshots_filter_unbound_keys_and_send_only_edges() {
         let (tx, rx) = mpsc::channel();
         let s = Session {

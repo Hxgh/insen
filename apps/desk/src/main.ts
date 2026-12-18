@@ -86,6 +86,7 @@ const gain = el("gain") as HTMLInputElement;
 const gainWrap = gain.parentElement as HTMLElement;
 const updateBindings = setupBindings(command => void request(command));
 const action = el("action") as HTMLButtonElement;
+const useAsInput = el("useAsInput") as HTMLButtonElement;
 const menu = el("actions");
 const device = el("device") as HTMLButtonElement;
 const defaults = el("defaults");
@@ -98,7 +99,6 @@ const panelToast = el("panelToast");
 let confirmingReset = false;
 const meter = el("meter");
 const updateDriver = setupDriver(() => void request());
-const bars = Array.from({ length: 36 }, () => meter.appendChild(document.createElement("i")));
 const connectionNames: Record<string, string> = {
   denied: "蓝牙未授权",
   powered_off: "蓝牙已关闭",
@@ -187,7 +187,10 @@ el("open").onclick = () => {
   if (scroller) scroller.scrollTop = 0;
 };
 el("finish").onclick = () => panel.close();
-panel.addEventListener("close", () => el("open").focus());
+panel.addEventListener("close", () => {
+  cancelReset();
+  el("open").focus();
+});
 el("openReleasesBtn").onclick = () => openExternal(RELEASES_URL);
 panelReset.onclick = () => {
   void invoke<WindowSizeSnapshot>("reset_window")
@@ -226,14 +229,15 @@ function setGain(value: number) {
 }
 
 function showMeter(level: number) {
+  level = Math.max(0, Math.min(level, 100));
   if (level === previousLevel) return;
   previousLevel = level;
   meter.setAttribute("aria-valuenow", String(level));
-  const active = Math.round((level * bars.length) / 100);
-  bars.forEach((bar, i) => bar.classList.toggle("on", i < active));
+  meter.style.setProperty("--level", level + "%");
 }
 
 function cancelReset() {
+  if (!confirmingReset) return;
   confirmingReset = false;
   defaults.textContent = "恢复默认按键";
 }
@@ -244,7 +248,7 @@ function showMenu(open: boolean) {
   if (open) {
     (
       menu.querySelector<HTMLButtonElement>('button:enabled[aria-checked="true"]') ??
-      menu.querySelector<HTMLButtonElement>("button:enabled")
+      menu.querySelector<HTMLButtonElement>("button:enabled:not([hidden])")
     )?.focus();
   }
 }
@@ -265,7 +269,7 @@ function render(s?: Status, incompatible = false) {
   state.textContent = notice || (windows ? "离线设置" : live ? "正在收音" : "");
   state.className = notice ? "warn" : live ? "live" : "";
   let name = windows ? "无法读取设置" : incompatible ? "应声版本不匹配" : "应声未运行";
-  let detail = windows ? "" : incompatible ? "请从菜单栏退出应声后重新打开" : "请从应用程序打开应声";
+  let detail = windows ? "" : incompatible ? "从菜单栏退出并重新打开应声" : "请从应用程序打开应声";
   if (s) {
     if (windows) {
       name = "小米蓝牙遥控器";
@@ -283,11 +287,14 @@ function render(s?: Status, incompatible = false) {
   const list = JSON.stringify([options, s?.activeDevice, s?.streaming, name]);
   if (list !== deviceList) {
     deviceList = list;
+    const focused = devices.contains(document.activeElement)
+      ? (document.activeElement as HTMLButtonElement).value : undefined;
     devices.replaceChildren(...options.map(([id, title]) => {
       const duplicate = options.some(([other, label]) => other !== id && title === label);
       const current = id === s?.activeDevice;
       const row = document.createElement("button");
       row.type = "button";
+      row.value = id;
       row.textContent = (current ? name : title) + (duplicate ? " · " + id.slice(-4) : "");
       row.setAttribute("role", "menuitemradio");
       row.setAttribute("aria-checked", String(current));
@@ -295,10 +302,15 @@ function render(s?: Status, incompatible = false) {
       row.disabled = !ready || !!s?.streaming;
       row.onclick = () => {
         showMenu(false);
+        device.focus();
         if (!current) void request({ type: "selectDevice", id });
       };
       return row;
     }));
+    if (!menu.hidden && focused !== undefined) {
+      const items = devices.querySelectorAll<HTMLButtonElement>("button:enabled");
+      (Array.from(items).find(item => item.value === focused) ?? el("refreshDevices")).focus();
+    }
   }
   device.disabled = windows || !s;
   if (device.disabled) showMenu(false);
@@ -311,10 +323,11 @@ function render(s?: Status, incompatible = false) {
     el("charge").setAttribute("width", String((15 * s.battery) / 100));
     el("charge").classList.toggle("low", s.battery <= 15);
   }
-  const selectInput = ready && s.micAvailable && !s.streaming && s.defaultInput === false;
-  action.hidden = windows || !s || !(selectInput || privacy || powerOff);
-  action.textContent = selectInput ? "设为系统输入" : privacy ? "隐私设置…" : "蓝牙设置…";
-  action.onclick = selectInput ? () => request({ type: "useAsInput" }) : () => openBluetooth(privacy);
+  useAsInput.hidden = windows || !ready || !s.micAvailable || s.streaming || s.defaultInput !== false;
+  if (useAsInput.hidden && document.activeElement === useAsInput) el("refreshDevices").focus();
+  action.hidden = windows || !(privacy || powerOff);
+  action.textContent = privacy ? "隐私设置…" : "蓝牙设置…";
+  action.onclick = () => openBluetooth(privacy);
   el("bluetooth").textContent = privacy ? "蓝牙隐私设置…" : "蓝牙设置…";
   gain.disabled = !s;
   updateDriver(s?.micAvailable, live);
@@ -336,11 +349,14 @@ async function request(command: Command = { type: "status" }) {
   const current = ++revision;
   try {
     const next = await invoke<Status>("request", { command });
-    if (current === revision) render(next);
+    if (current === revision) {
+      render(next);
+      if (command.type === "resetBindings" && panel.open) showToast("已恢复默认按键");
+    }
   } catch (error) {
     if (current !== revision) return;
     if (command.type === "status") render(undefined, error === "应声版本不匹配");
-    else report(error);
+    else showToast(String(error));
   } finally {
     if (!windows && current === revision && !document.hidden) {
       timer = window.setTimeout(request, status?.streaming || status?.pressed?.length ? 60 :
@@ -363,6 +379,11 @@ gain.onchange = () => {
 };
 gain.onblur = () => { editing = false; };
 device.onclick = () => showMenu(menu.hidden);
+useAsInput.onclick = () => {
+  showMenu(false);
+  device.focus();
+  void request({ type: "useAsInput" });
+};
 el("refreshDevices").onclick = () => {
   showMenu(false);
   device.focus();
@@ -376,9 +397,8 @@ el("bluetooth").onclick = () => {
   showMenu(false);
   openBluetooth(status?.connection === "denied");
 };
-defaults.onclick = event => {
-  if (!confirmingReset && Object.keys(status?.bindings ?? {}).length) {
-    event.stopPropagation();
+defaults.onclick = () => {
+  if (!confirmingReset) {
     confirmingReset = true;
     defaults.textContent = "确认恢复全部按键";
     return;
@@ -397,7 +417,7 @@ menu.addEventListener("keydown", event => {
     showMenu(false);
     return;
   }
-  const items = Array.from(menu.querySelectorAll<HTMLButtonElement>("button:enabled"));
+  const items = Array.from(menu.querySelectorAll<HTMLButtonElement>("button:enabled:not([hidden])"));
   if (!items.length) return;
   const idx = items.indexOf(document.activeElement as HTMLButtonElement);
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -419,7 +439,7 @@ document.addEventListener("focusin", event => {
 });
 document.addEventListener("click", (event) => {
   if (!menu.contains(event.target as Node) && !device.contains(event.target as Node)) showMenu(false);
-  if (event.target !== defaults) cancelReset();
+  if (confirmingReset && !defaults.contains(event.target as Node)) cancelReset();
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !menu.hidden && !document.querySelector("dialog[open]")) {

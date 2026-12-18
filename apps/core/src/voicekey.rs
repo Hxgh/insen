@@ -32,16 +32,14 @@ impl Mapping {
         if self.owned.is_some() {
             return Err("conflict");
         }
-        if buttons.is_empty() && native.is_empty() {
-            return Ok(());
-        }
-        let listen: Vec<_> = buttons
-            .iter()
-            .copied()
-            .filter(|button| *button != Button::Voice)
-            .collect();
-        if !listen.is_empty() && !input_allowed() {
+        let monitor = input_allowed();
+        let required = buttons.iter().any(|&button| button != Button::Voice);
+        if required && !monitor {
             return Err("input");
+        }
+        let observe_only = buttons.is_empty() && native.is_empty();
+        if observe_only && !monitor {
+            return Ok(());
         }
         let services = Services::open().ok_or("device")?;
         let names = services.keyboards.iter().map(|k| &k.identity);
@@ -50,14 +48,14 @@ impl Mapping {
             .ok_or("device")?;
         // Open the raw device before muting any native action. The callback stays
         // disarmed until the keyboard's mapping has been read back successfully.
-        let listener = if !listen.is_empty() || input_allowed() {
+        let listener = if monitor {
             let result = Listener::open(
                 device_id,
                 &keyboard.identity,
                 Button::ALL.to_vec(),
                 on_change,
             );
-            if listen.is_empty() {
+            if !required && !observe_only {
                 result.ok()
             } else {
                 Some(result?)
@@ -65,6 +63,16 @@ impl Mapping {
         } else {
             None
         };
+        // With no mappings, feedback needs no access to UserKeyMapping.
+        if observe_only {
+            self.listener = listener;
+            return self
+                .listener
+                .as_ref()
+                .is_some_and(Listener::arm)
+                .then_some(())
+                .ok_or("device");
+        }
         // Opening a device can take time. Read the latest rules immediately
         // before writing, so changes by another remapper are preserved.
         let mut current = keyboard.read().ok_or("conflict")?;

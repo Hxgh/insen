@@ -55,8 +55,51 @@
     </header>
 
     <main>
-      <div id="remote"></div>
-      <div class="settings" id="settings">
+      <div class="stage-area">
+        <div id="stage">
+          <div id="remote"></div>
+          <div id="leftKeys" class="key-map"></div>
+          <div id="rightKeys" class="key-map"></div>
+          <section id="editor" aria-label="按键映射" hidden>
+            <div class="line">
+              <div class="key-title">
+                <span id="keyIcon"></span>
+                <button id="voiceHelp" type="button" aria-label="如何使用语音输入" aria-expanded="false" aria-controls="voiceTip" hidden>
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6v.3" stroke-width="1.7"/></svg>
+                </button>
+              </div>
+              <div id="mode" role="radiogroup" aria-label="触发方式" hidden>
+                <label><input type="radio" name="mode" value="hold" />按住</label>
+                <label><input type="radio" name="mode" value="tap" />点按</label>
+              </div>
+              <span id="nativeAction"></span>
+              <button id="closeEditor" type="button" aria-label="关闭按键编辑">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
+              </button>
+            </div>
+            <div id="recorder">
+              <button id="capture" type="button" disabled>
+                <span id="chord">录入快捷键</span>
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m2 14 3.5-.8 8-8a1.9 1.9 0 0 0-2.7-2.7l-8 8L2 14Zm7.5-10.2 2.7 2.7"/></svg>
+              </button>
+              <button id="fn" type="button" title="添加 Fn 修饰键" hidden>+ Fn</button>
+            </div>
+            <div class="editor-actions">
+              <button id="restoreKey" class="link" type="button" hidden>恢复默认</button>
+              <button id="reset" class="link" type="button" hidden>清除快捷键</button>
+            </div>
+            <div id="mappingNotice" role="status" hidden>
+              <span id="hint"></span>
+              <button class="link" id="resolve" type="button" hidden></button>
+            </div>
+            <div id="voiceTip" hidden>
+              <p>在微信输入法、豆包输入法或听写工具中，选择「应声 Insen」作为麦克风。</p>
+              <p>微信输入法 → 语音输入，<span id="voiceGuide"></span></p>
+            </div>
+          </section>
+        </div>
+      </div>
+      <div id="statusBar">
         <div class="identity">
           <div class="line">
             <div class="picker">
@@ -66,6 +109,7 @@
               </button></h2>
               <div id="actions" class="kit-menu" role="menu" hidden>
                 <div id="devices"></div>
+                <button id="useAsInput" type="button" role="menuitem" hidden>设为系统输入</button>
                 <button id="refreshDevices" type="button" role="menuitem">重新识别</button>
                 <button id="bluetooth" type="button" role="menuitem">蓝牙设置…</button>
               </div>
@@ -78,66 +122,25 @@
               </svg>
               <span id="percent"></span>
             </span>
-            <button class="link" id="action" type="button" hidden></button>
           </div>
-          <span id="detail" hidden></span>
+          <button class="link" id="action" type="button" hidden></button>
         </div>
 
         <section class="audio" aria-label="麦克风">
+          <span id="detail" hidden></span>
           <div class="row" id="driver" hidden>
             <span id="driverMessage" role="status"></span>
             <button class="link" id="driverAction" type="button"></button>
           </div>
-          <div class="row">
-            <span>输入电平</span>
-            <div id="meter" role="meter" aria-label="输入电平" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
-          </div>
-          <label class="row" for="gain">
-            <span>增益</span>
-            <div class="gain-wrap">
-              <input id="gain" type="range" min="0" max="400" step="5" value="100" disabled />
-            </div>
-            <output for="gain" id="gainValue">100%</output>
-          </label>
-        </section>
-
-        <section class="mapping" aria-label="按键设置">
-          <div class="line">
-            <div class="key-title">
-              <label for="capture" id="keyName">语音键</label>
-              <button id="voiceHelp" type="button" aria-label="如何使用语音输入" aria-expanded="false" aria-controls="voiceTip" hidden>
-                <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6v.3" stroke-width="1.7"/></svg>
-              </button>
-              <div id="voiceTip" hidden>
-                <p>在微信输入法（推荐）、豆包输入法或其他听写工具中，选择「应声 Insen」作为麦克风，并设置相同的语音快捷键。</p>
-                <p>微信输入法 → 语音输入，<span id="voiceGuide"></span></p>
-              </div>
-            </div>
-            <button id="showKeys" class="link" type="button" aria-controls="overview">全部按键</button>
-          </div>
-          <div id="recorder">
-            <select id="mode" aria-label="触发方式" hidden>
-              <option value="hold">按住</option>
-              <option value="tap">点按</option>
-            </select>
-            <button id="capture" type="button" disabled>录入快捷键</button>
-            <button id="fn" type="button" title="添加 Fn 修饰键" hidden>+ Fn</button>
-            <button id="restoreVoice" class="link" type="button" hidden>恢复 Fn</button>
-            <button id="reset" type="button" title="清除快捷键" aria-label="清除快捷键" hidden>
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
-            </button>
-          </div>
-          <div id="mappingNotice" role="status" hidden>
-            <span id="hint"></span>
-            <button class="link" id="resolve" type="button" hidden></button>
+          <div class="level">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="2" width="6" height="10" rx="3"/><path d="M4 9a6 6 0 0 0 12 0M10 15v3"/></svg>
+            <svg id="meter" role="meter" aria-label="输入电平" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <line y1="5" y2="5" x2="100%"/>
+              <line y1="5" y2="5" x2="100%"/>
+            </svg>
           </div>
         </section>
       </div>
-      <section id="overview" hidden>
-        <div class="line"><h2>全部按键</h2><button class="link" id="backToSettings" type="button">返回设置</button></div>
-        <div id="keyList"></div>
-        <button class="link" id="defaults" type="button">恢复默认按键</button>
-      </section>
     </main>
 
     <dialog id="panel" class="kit-dialog kit-panel" aria-labelledby="panelTitle">
@@ -151,6 +154,10 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/></svg>
             <span>常规</span>
           </button>
+          <button type="button" data-section="sec-keys">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></svg>
+            <span>按键</span>
+          </button>
           <button type="button" data-section="sec-updates">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
             <span>关于与更新</span>
@@ -161,6 +168,15 @@
           <section id="sec-general">
             <h2>常规</h2>
             <div class="kit-group">
+              <div class="kit-row">
+                <label for="gain">麦克风增益</label>
+                <div class="gain">
+                  <span class="gain-wrap">
+                    <input id="gain" type="range" min="0" max="400" step="5" value="100" disabled />
+                  </span>
+                  <output for="gain" id="gainValue" class="kit-value">100%</output>
+                </div>
+              </div>
               <div class="kit-row">
                 <div>
                   <div>外观</div>
@@ -194,6 +210,29 @@
                   <p class="mono kit-value" id="panelSize">740 × 640</p>
                 </div>
                 <button id="panelReset" type="button">恢复默认</button>
+              </div>
+            </div>
+          </section>
+
+          <section id="sec-keys">
+            <h2>按键</h2>
+            <div class="kit-group">
+              <div class="kit-row">
+                <div>
+                  <div>按键映射</div>
+                  <p>保留已选设备和麦克风增益</p>
+                </div>
+                <button id="defaults" type="button" disabled>恢复默认按键</button>
+              </div>
+              <div class="kit-row" id="permissionRow" hidden>
+                <div>
+                  <div id="permissionName"></div>
+                  <p id="permissionPurpose"></p>
+                </div>
+                <button id="grant" type="button">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="8" width="12" height="10" rx="2"/><path d="M6.5 8V6a3.5 3.5 0 0 1 7 0v2M10 12v2"/></svg>
+                  前往系统设置…
+                </button>
               </div>
             </div>
           </section>

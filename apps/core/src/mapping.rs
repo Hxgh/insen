@@ -15,11 +15,12 @@ use std::{
 
 pub fn authorize(core: Core) {
     let status = core.status();
-    if !matches!(status.mapping.as_str(), "input" | "accessibility") {
+    let request_input = status.mapping != "accessibility";
+    if request_input && status.mapping != "input" && voicekey::input_allowed() {
         return;
     }
     dispatch2::DispatchQueue::main().exec_async(move || {
-        let (ok, panel) = if status.mapping == "input" {
+        let (ok, panel) = if request_input {
             (
                 voicekey::input_allowed() || voicekey::request_input(),
                 "Privacy_ListenEvent",
@@ -61,6 +62,7 @@ impl Controller {
             .name("shortcuts".into())
             .spawn(move || {
                 let mut active = Active::default();
+                let mut current_id = None;
                 let mut timeout = None;
                 loop {
                     let result = match timeout {
@@ -77,10 +79,14 @@ impl Controller {
                     objc2::rc::autoreleasepool(|_| {
                         match result {
                             Ok(Message::Configure(id, bindings)) => {
+                                let monitor = voicekey::input_allowed();
                                 let state = active.configure(id.as_deref(), &bindings, &reports);
                                 core.update(|s| {
+                                    s.input_monitoring = monitor;
                                     s.pressed.clear();
-                                    s.last_press = None;
+                                    if id != current_id {
+                                        s.last_press = None;
+                                    }
                                     s.blocked_buttons.clear();
                                     if s.bindings == bindings && s.connection == "ready" {
                                         s.mapping = state.unwrap_or_else(|error| error).into();
@@ -98,6 +104,11 @@ impl Controller {
                                         }
                                     }
                                 });
+                                current_id = id;
+                                // Configure already attempted to release held keys. A failed
+                                // release must not recursively queue another configuration.
+                                timeout = None;
+                                return;
                             }
                             Ok(Message::Voice(active_now)) => {
                                 active.presses.voice(active_now, Instant::now());
@@ -131,9 +142,10 @@ impl Controller {
                         let (keys, delay) =
                             active.presses.current(&active.bindings, Instant::now());
                         timeout = delay;
-                        if !active.keyboard.sync(&keys) {
-                            let _ = core.events().send(Event::UpdateMapping);
+                        if !active.bindings.is_empty() && !active.keyboard.sync(&keys) {
+                            timeout = None;
                             active.reset();
+                            let _ = core.events().send(Event::UpdateMapping);
                         }
                     });
                 }
@@ -182,9 +194,6 @@ impl Active {
     ) -> Result<&'static str, &'static str> {
         self.reset();
         let Some(id) = id else { return Ok("offline") };
-        if bindings.is_empty() {
-            return Ok("inactive");
-        }
         let mut native = Vec::new();
         let mut software = bindings.clone();
         software.retain(|&button, binding| {
@@ -205,13 +214,14 @@ impl Active {
         let buttons: Vec<_> = software.keys().copied().collect();
         let generation = self.generation;
         let tx = tx.clone();
-        if let Err(error) = self.device.apply(id, &buttons, &native, move |buttons| {
+        let report = move |buttons| {
             let _ = tx.send(Message::Report(generation, buttons));
-        }) {
+        };
+        if let Err(error) = self.device.apply(id, &buttons, &native, report.clone()) {
             // An unrelated shortcut conflict must not cost us push-to-talk.
             if bindings.get(&Button::Voice) == Some(&Binding::native_fn()) {
                 native.truncate(1); // Voice sorts first in Bindings.
-                self.device.apply(id, &[], &native, |_| {})?;
+                self.device.apply(id, &[], &native, report)?;
             }
             return Err(error);
         }
@@ -219,6 +229,10 @@ impl Active {
         if let Some(reason) = missing {
             return Err(reason);
         }
-        Ok("ready")
+        Ok(if bindings.is_empty() {
+            "inactive"
+        } else {
+            "ready"
+        })
     }
 }

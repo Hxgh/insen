@@ -52,6 +52,9 @@ pub struct CoreStatus {
     pub mic_available: bool,
     #[serde(default)]
     pub default_input: Option<bool>,
+    /// Permission to observe the selected remote, independent of shortcut posting.
+    #[serde(default)]
+    pub input_monitoring: bool,
     pub level: u8,
     pub gain: u16,
     pub bindings: Bindings,
@@ -62,6 +65,22 @@ pub struct CoreStatus {
     pub pressed: Vec<Button>,
     #[serde(default)]
     pub last_press: Option<(u32, Button)>,
+}
+
+#[cfg(target_os = "macos")]
+impl CoreStatus {
+    fn needs_remap(&self, monitor: bool, retry: bool, can_post: impl FnOnce() -> bool) -> bool {
+        // On focus, keep receiving reports if the missing permission has not
+        // changed. Only reconnect a working listener when a grant has changed.
+        self.connection == "ready"
+            && self.mapping != "pending"
+            && (monitor != self.input_monitoring
+                || match self.mapping.as_str() {
+                    "accessibility" => can_post(),
+                    "input" => monitor && !self.blocked_buttons.is_empty(),
+                    _ => retry,
+                })
+    }
 }
 
 struct Shared {
@@ -174,9 +193,12 @@ impl Core {
 
     pub fn execute(&self, command: CoreCommand) -> Result<CoreStatus> {
         #[cfg(target_os = "macos")]
-        let polling = matches!(command, CoreCommand::Status);
+        let (polling, retry) = (
+            matches!(command, CoreCommand::Status),
+            matches!(command, CoreCommand::RetryMapping),
+        );
         match command {
-            CoreCommand::Status => {}
+            CoreCommand::Status | CoreCommand::RetryMapping => {}
             CoreCommand::RefreshDevices => (self.0.select_device)(None),
             #[cfg(target_os = "macos")]
             CoreCommand::UseAsInput => crate::output::use_as_input().map_err(anyhow::Error::msg)?,
@@ -212,7 +234,6 @@ impl Core {
                 });
                 self.0.events.send(Event::UpdateMapping)?;
             }
-            CoreCommand::RetryMapping => self.0.events.send(Event::UpdateMapping)?,
             CoreCommand::AuthorizeMapping => {
                 #[cfg(target_os = "macos")]
                 crate::mapping::authorize(self.clone());
@@ -220,20 +241,26 @@ impl Core {
         }
         let status = self.status();
         #[cfg(target_os = "macos")]
-        if status.connection == "ready" && !status.streaming {
+        {
             let mut probe = self.0.last_probe.lock().unwrap();
             if polling && probe.is_some_and(|time| time.elapsed() < Duration::from_secs(1)) {
                 return Ok(status);
             }
             *probe = Some(std::time::Instant::now());
             drop(probe);
-            if (status.mapping == "accessibility" && crate::shortcut::allowed())
-                || (status.mapping == "input"
-                    && crate::voicekey::input_allowed()
-                    && !status.blocked_buttons.is_empty())
-            {
-                self.update(|s| s.mapping = "pending".into());
+            let monitor = crate::voicekey::input_allowed();
+            let remap = status.needs_remap(monitor, retry, crate::shortcut::allowed);
+            self.update(|s| {
+                s.input_monitoring = monitor;
+                if remap && s.connection == "ready" {
+                    s.mapping = "pending".into();
+                }
+            });
+            if remap {
                 self.0.events.send(Event::UpdateMapping)?;
+            }
+            if status.connection != "ready" || status.streaming {
+                return Ok(self.status());
             }
             let input = crate::output::default_input();
             self.update(|s| {
@@ -242,8 +269,9 @@ impl Core {
                     s.mic_available = input.is_some();
                 }
             });
-            return Ok(self.status());
+            Ok(self.status())
         }
+        #[cfg(not(target_os = "macos"))]
         Ok(status)
     }
 
@@ -258,6 +286,39 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_status_defaults_to_no_input_monitoring() {
+        let mut json = serde_json::to_value(CoreStatus::default()).unwrap();
+        assert_eq!(
+            json.as_object_mut().unwrap().remove("inputMonitoring"),
+            Some(false.into())
+        );
+        assert!(
+            !serde_json::from_value::<CoreStatus>(json)
+                .unwrap()
+                .input_monitoring
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn monitoring_tracks_permission_edges_even_without_shortcuts() {
+        let mut status = CoreStatus {
+            connection: "ready".into(),
+            mapping: "inactive".into(),
+            ..CoreStatus::default()
+        };
+        assert!(status.needs_remap(true, false, || false));
+        status.input_monitoring = true;
+        assert!(!status.needs_remap(true, false, || false));
+        assert!(status.needs_remap(false, false, || false));
+        status.mapping = "accessibility".into();
+        assert!(!status.needs_remap(true, true, || false));
+        assert!(status.needs_remap(true, true, || true));
+        status.mapping = "pending".into();
+        assert!(!status.needs_remap(true, true, || true));
+    }
 
     #[test]
     fn switch_rejects_unknown_devices_and_keeps_preferences_until_handshake() {
