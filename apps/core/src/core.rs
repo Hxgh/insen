@@ -33,7 +33,18 @@ pub enum CoreCommand {
     #[cfg(target_os = "macos")]
     UseAsInput,
     RetryMapping,
-    AuthorizeMapping,
+    AuthorizeMapping {
+        #[serde(default)]
+        permission: Option<KeyPermission>,
+    },
+    CheckPermissions,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyPermission {
+    Accessibility,
+    InputMonitoring,
 }
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
@@ -43,6 +54,8 @@ pub struct CoreStatus {
     pub device_name: Option<String>,
     pub model: Option<String>,
     pub battery: Option<u8>,
+    #[serde(default)]
+    pub power: Option<crate::bluetooth::Power>,
     pub saved: bool,
     #[serde(default)]
     pub devices: Vec<(String, String)>,
@@ -55,6 +68,10 @@ pub struct CoreStatus {
     /// Permission to observe the selected remote, independent of shortcut posting.
     #[serde(default)]
     pub input_monitoring: bool,
+    #[serde(default)]
+    pub accessibility: Option<bool>,
+    #[serde(default)]
+    pub bluetooth_permission: Option<bool>,
     pub level: u8,
     pub gain: u16,
     pub bindings: Bindings,
@@ -69,14 +86,15 @@ pub struct CoreStatus {
 
 #[cfg(target_os = "macos")]
 impl CoreStatus {
-    fn needs_remap(&self, monitor: bool, retry: bool, can_post: impl FnOnce() -> bool) -> bool {
+    fn needs_remap(&self, monitor: bool, retry: bool, can_post: bool) -> bool {
         // On focus, keep receiving reports if the missing permission has not
         // changed. Only reconnect a working listener when a grant has changed.
         self.connection == "ready"
             && self.mapping != "pending"
             && (monitor != self.input_monitoring
+                || self.accessibility.is_some_and(|old| old != can_post)
                 || match self.mapping.as_str() {
-                    "accessibility" => can_post(),
+                    "accessibility" => can_post,
                     "input" => monitor && !self.blocked_buttons.is_empty(),
                     _ => retry,
                 })
@@ -141,6 +159,15 @@ impl Core {
         self.0.status.lock().unwrap().clone()
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn settings_active(&self) -> bool {
+        self.0
+            .last_probe
+            .lock()
+            .unwrap()
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+    }
+
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn gain(&self) -> u16 {
         self.0.status.lock().unwrap().gain
@@ -198,7 +225,7 @@ impl Core {
             matches!(command, CoreCommand::RetryMapping),
         );
         match command {
-            CoreCommand::Status | CoreCommand::RetryMapping => {}
+            CoreCommand::Status | CoreCommand::RetryMapping | CoreCommand::CheckPermissions => {}
             CoreCommand::RefreshDevices => (self.0.select_device)(None),
             #[cfg(target_os = "macos")]
             CoreCommand::UseAsInput => crate::output::use_as_input().map_err(anyhow::Error::msg)?,
@@ -234,9 +261,11 @@ impl Core {
                 });
                 self.0.events.send(Event::UpdateMapping)?;
             }
-            CoreCommand::AuthorizeMapping => {
+            CoreCommand::AuthorizeMapping { permission } => {
                 #[cfg(target_os = "macos")]
-                crate::mapping::authorize(self.clone());
+                crate::mapping::authorize(self.clone(), permission);
+                #[cfg(not(target_os = "macos"))]
+                let _ = permission;
             }
         }
         let status = self.status();
@@ -249,9 +278,13 @@ impl Core {
             *probe = Some(std::time::Instant::now());
             drop(probe);
             let monitor = crate::voicekey::input_allowed();
-            let remap = status.needs_remap(monitor, retry, crate::shortcut::allowed);
+            let can_post = crate::shortcut::allowed();
+            let bluetooth = crate::platform::macos::bluetooth_permission();
+            let remap = status.needs_remap(monitor, retry, can_post);
             self.update(|s| {
                 s.input_monitoring = monitor;
+                s.accessibility = Some(can_post);
+                s.bluetooth_permission = bluetooth;
                 if remap && s.connection == "ready" {
                     s.mapping = "pending".into();
                 }
@@ -309,15 +342,39 @@ mod tests {
             mapping: "inactive".into(),
             ..CoreStatus::default()
         };
-        assert!(status.needs_remap(true, false, || false));
+        assert!(status.needs_remap(true, false, false));
         status.input_monitoring = true;
-        assert!(!status.needs_remap(true, false, || false));
-        assert!(status.needs_remap(false, false, || false));
+        assert!(!status.needs_remap(true, false, false));
+        assert!(status.needs_remap(false, false, false));
         status.mapping = "accessibility".into();
-        assert!(!status.needs_remap(true, true, || false));
-        assert!(status.needs_remap(true, true, || true));
+        assert!(!status.needs_remap(true, true, false));
+        assert!(status.needs_remap(true, true, true));
+        status.mapping = "ready".into();
+        status.accessibility = Some(true);
+        assert!(!status.needs_remap(true, false, true));
+        assert!(status.needs_remap(true, false, false));
         status.mapping = "pending".into();
-        assert!(!status.needs_remap(true, true, || true));
+        assert!(!status.needs_remap(true, true, true));
+    }
+
+    #[test]
+    fn permission_requests_are_explicit_and_backward_compatible() {
+        let parse = serde_json::from_str::<CoreCommand>;
+        assert!(matches!(
+            parse(r#"{"type":"authorizeMapping","permission":"inputMonitoring"}"#).unwrap(),
+            CoreCommand::AuthorizeMapping {
+                permission: Some(KeyPermission::InputMonitoring)
+            }
+        ));
+        assert!(matches!(
+            parse(r#"{"type":"authorizeMapping"}"#).unwrap(),
+            CoreCommand::AuthorizeMapping { permission: None }
+        ));
+        assert!(parse(r#"{"type":"authorizeMapping","permission":"unknown"}"#).is_err());
+        assert!(matches!(
+            parse(r#"{"type":"checkPermissions"}"#).unwrap(),
+            CoreCommand::CheckPermissions
+        ));
     }
 
     #[test]

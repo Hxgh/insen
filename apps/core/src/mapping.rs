@@ -4,6 +4,7 @@ use crate::{
     Core,
     bindings::{Binding, Bindings, Button, Presses},
     bluetooth::Event,
+    core::KeyPermission,
     shortcut::{self, Keyboard},
     voicekey::{self, Mapping},
 };
@@ -13,12 +14,13 @@ use std::{
     time::Instant,
 };
 
-pub fn authorize(core: Core) {
-    let status = core.status();
-    let request_input = status.mapping != "accessibility";
-    if request_input && status.mapping != "input" && voicekey::input_allowed() {
-        return;
-    }
+pub fn authorize(core: Core, permission: Option<KeyPermission>) {
+    // Older settings clients requested the first missing permission implicitly.
+    let request_input = match permission {
+        Some(KeyPermission::InputMonitoring) => true,
+        Some(KeyPermission::Accessibility) => false,
+        None => core.status().mapping != "accessibility",
+    };
     dispatch2::DispatchQueue::main().exec_async(move || {
         let (ok, panel) = if request_input {
             (

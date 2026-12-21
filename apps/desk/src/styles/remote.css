@@ -1,15 +1,15 @@
 svg.handset {
   display: block;
   height: var(--remote-height);
-  width: auto;
+  width: 100%;
   margin: auto;
+  overflow: visible;
   fill: none;
   stroke: none;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 
-.handset .body { fill: var(--remote-body); stroke: var(--remote-edge); stroke-width: 2; }
 .handset .nfc { fill: var(--kit-text); opacity: .56; pointer-events: none; }
 .handset .nfc path { fill: none; stroke: var(--remote-body); stroke-width: 1.6; }
 .handset .wordmark { stroke: var(--kit-text); stroke-width: 3; opacity: .56; pointer-events: none; }
@@ -27,12 +27,10 @@ svg.handset {
 /* Silver face and charcoal controls are product colors in both appearances. */
 .handset.pro {
   --remote-body: #cfcecd;
-  --remote-edge: #b9b8b7;
   --remote-key: #323232;
   --remote-legend: #dedddc;
   --print: #282828;
 }
-.pro .body { stroke-width: 1.3; }
 .pro .legend { stroke-width: 1.65; }
 .pro .top .cap { fill: var(--remote-body); stroke: var(--print); stroke-width: 1.15; }
 .pro .top .legend { stroke: var(--print); stroke-width: 1.85; }
@@ -58,3 +56,63 @@ svg.handset {
 .handset .preview .feedback { opacity: .12; }
 .handset [data-key]:focus-visible .feedback { opacity: .22; }
 .handset [data-key]:is(.down, :active) .feedback { opacity: .32; transition-duration: 45ms; }
+
+#remote { cursor: grab; touch-action: none; }
+#remote.rotating, #remote.rotating * { cursor: grabbing; }
+.handset.reverse > :not(.shell) { display: none; }
+.handset .shell { stroke-width: .8; }
+.handset .shell > path:not(.endplate) { vector-effect: non-scaling-stroke; stroke-width: 1.5; }
+.handset .endplate { fill: #373737; stroke: #a6a5a4; stroke-width: 1.6; }
+.handset .feet { fill: #d6d5d4; stroke: #848382; pointer-events: none; }
+.handset .cable {
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 120ms ease, visibility 0s 120ms;
+}
+#stage[data-wired]:is([data-scene="idle"], [data-scene="press"], [data-scene="voice"]) .cable {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity 150ms ease;
+}
+.handset .seat { fill: #141414; }
+.handset .top .seat { fill: #737373; }
+.handset .direction .cap { stroke: var(--remote-key); stroke-width: 1.4; }
+/* Only key travel eases. The projected axes must follow the camera immediately. */
+@property --key-height {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+.handset .plunger {
+  transform: translate(calc(var(--lift-x) * var(--key-height)), calc(var(--lift-y) * var(--key-height)));
+  transition: --key-height 120ms var(--kit-ease);
+}
+.rotating .plunger { transition: none; }
+#remote:not(.rotating) [data-key]:is(.down, :active) .plunger {
+  --key-height: 0;
+  transition-duration: 45ms;
+}
+.handset .locator {
+  pointer-events: none;
+  stroke: var(--remote-legend);
+  stroke-width: 1.6;
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scale(.8);
+  opacity: 0;
+  transition: opacity var(--kit-dur), transform 270ms var(--kit-ease);
+}
+.handset.pro .top .locator { stroke: var(--print); }
+.handset [aria-expanded="true"] .locator {
+  opacity: .78;
+  transform: scale(.88);
+}
+.handset .top[aria-expanded="true"] .locator { transform: scale(1.24); }
+.handset:not(.pro) .top[aria-expanded="true"] .locator { transform: scale(.84); }
+.handset .direction[aria-expanded="true"] .locator { transform: scale(.82); }
+.handset .rocker[aria-expanded="true"] .locator { transform: scale(.8); }
+.handset .inlet { stroke: #959595; stroke-width: .9; fill: #111; }
+#stage[data-scene="voice"] .inlet { fill: white; stroke: white; }
+#stage[data-scene="voice"] #remote { cursor: default; }
+.rotating [data-key]:not(.down) .feedback { opacity: 0; }

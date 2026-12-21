@@ -25,7 +25,7 @@ fn version(value: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(result)
 }
 
-fn verify(bundle: &Path, id: &str) -> bool {
+pub(super) fn verify(bundle: &Path, id: &str) -> bool {
     Command::new("/usr/bin/codesign")
         .args(["--verify", "--strict", "--deep", "-R"])
         .arg(format!("=identifier \"{id}\""))

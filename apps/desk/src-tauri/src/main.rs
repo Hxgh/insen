@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "macos")]
 mod driver;
+#[cfg(target_os = "macos")]
+mod launch;
 #[allow(dead_code)]
 mod kit {
     pub mod lifecycle;
@@ -138,12 +140,12 @@ struct WindowGeometry {
 }
 
 impl WindowGeometry {
-    fn new(bounds_path: PathBuf) -> Self {
-        #[cfg(target_os = "macos")]
-        let default_size = (740, 640);
-        #[cfg(not(target_os = "macos"))]
-        let default_size = (620, 520);
-        let min_size = (550, 460);
+    fn new(bounds_path: PathBuf, config: &tauri::utils::config::WindowConfig) -> Self {
+        let default_size = (config.width as u32, config.height as u32);
+        let min_size = (
+            config.min_width.unwrap_or_default() as u32,
+            config.min_height.unwrap_or_default() as u32,
+        );
         let max_size = (3840, 2400);
         let mut initial = WindowBounds {
             x: None,
@@ -196,9 +198,13 @@ impl WindowGeometry {
         )
     }
 
-    fn current_size(&self) -> WindowSizeSnapshot {
+    fn current_size(&self, work: Option<kit::window::Rect>) -> WindowSizeSnapshot {
         let guard = self.bounds.lock().unwrap_or_else(|e| e.into_inner());
         let maximized = guard.maximized.unwrap_or(false);
+        let default = work.map_or(self.default_size, |area| {
+            let rect = kit::window::center_in_work(self.default_size, area);
+            (rect.width, rect.height)
+        });
         WindowSizeSnapshot {
             width: guard.width,
             height: guard.height,
@@ -206,7 +212,7 @@ impl WindowGeometry {
             default_height: self.default_size.1,
             maximized,
             is_default: !maximized
-                && kit::window::is_default_size(guard.width, guard.height, self.default_size),
+                && kit::window::is_default_size(guard.width, guard.height, default),
         }
     }
 
@@ -251,17 +257,19 @@ impl WindowGeometry {
                 height: 900,
             });
         let centered = kit::window::center_in_work(self.default_size, work);
-        if let Ok(mut guard) = self.bounds.lock() {
-            *guard = WindowBounds {
-                x: Some(centered.x),
-                y: Some(centered.y),
-                width: centered.width,
-                height: centered.height,
-                maximized: Some(false),
-            };
-        }
+        self.set_bounds(centered, false);
         self.save();
         centered
+    }
+
+    fn set_bounds(&self, rect: kit::window::Rect, maximized: bool) {
+        *self.bounds.lock().unwrap_or_else(|e| e.into_inner()) = WindowBounds {
+            x: Some(rect.x),
+            y: Some(rect.y),
+            width: rect.width,
+            height: rect.height,
+            maximized: Some(maximized),
+        };
     }
 
     fn save(&self) {
@@ -323,6 +331,7 @@ struct DeskSnapshot {
 #[tauri::command]
 fn get_desk_state(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     geometry: tauri::State<'_, WindowGeometry>,
     prefs: tauri::State<'_, DeskPrefsState>,
 ) -> DeskSnapshot {
@@ -330,7 +339,13 @@ fn get_desk_state(
         header: prefs.header(),
         platform: platform_name(),
         current_version: app.package_info().version.to_string(),
-        window_size: geometry.current_size(),
+        window_size: geometry.current_size(
+            window
+                .current_monitor()
+                .ok()
+                .flatten()
+                .map(monitor_to_work_rect),
+        ),
     }
 }
 
@@ -394,7 +409,13 @@ async fn reset_window(
     .map_err(|e| e.to_string())?;
     let _ = rx.recv();
     geometry.ready.store(true, Ordering::SeqCst);
-    let snap = geometry.current_size();
+    let snap = geometry.current_size(
+        window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .map(monitor_to_work_rect),
+    );
     let _ = app.emit("window-size-changed", snap);
     Ok(snap)
 }
@@ -481,16 +502,30 @@ fn main() {
         return;
     };
 
+    // loginwindow can restore the nested settings app without the menu bar app.
+    #[cfg(target_os = "macos")]
+    if launch::restore_background() {
+        return;
+    }
+
     let builder = tauri::Builder::default().setup(move |app| {
         let dir = app
             .path()
             .app_local_data_dir()
             .unwrap_or_else(|_| std::env::temp_dir().join("insen-settings"));
-        let geometry = WindowGeometry::new(dir.join("window.json"));
+        let config = app
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|w| w.label == "settings")
+            .expect("settings");
+        let geometry = WindowGeometry::new(dir.join("window.json"), config);
         let prefs = DeskPrefsState::new(dir.join("desk-prefs.json"));
         let compact_header = prefs.header() == "compact";
         let window = app.get_webview_window("settings").expect("settings");
         let (rect, restore_max) = geometry.compute_restore(&window);
+        geometry.set_bounds(rect, restore_max && cfg!(windows));
         let _ = window.set_size(Size::Logical(LogicalSize::new(
             f64::from(rect.width),
             f64::from(rect.height),
@@ -556,6 +591,7 @@ fn main() {
             .manage(update::Updater::default())
             .invoke_handler(tauri::generate_handler![
                 request,
+                launch::start_core,
                 get_desk_state,
                 set_header,
                 reset_window,
@@ -604,9 +640,14 @@ fn main() {
                         let logical = size.to_logical::<u32>(scale);
                         geometry.record_size(logical.width, logical.height, false);
                     }
+                    let work = window
+                        .current_monitor()
+                        .ok()
+                        .flatten()
+                        .map(monitor_to_work_rect);
                     let _ = window
                         .app_handle()
-                        .emit("window-size-changed", geometry.current_size());
+                        .emit("window-size-changed", geometry.current_size(work));
                 }
             }
             WindowEvent::Moved(pos) => {
@@ -644,7 +685,41 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_allowed_repo_url, normalize_header};
+    use super::{WindowGeometry, is_allowed_repo_url, kit::window, normalize_header};
+
+    #[test]
+    fn settings_defaults_fit_the_display_and_preserve_custom_sizes() {
+        for raw in [
+            include_str!("../tauri.conf.json"),
+            include_str!("../tauri.windows.conf.json"),
+        ] {
+            let config: serde_json::Value = serde_json::from_str(raw).unwrap();
+            let settings = serde_json::from_value(config["app"]["windows"][0].clone()).unwrap();
+            let geometry = WindowGeometry::new(Default::default(), &settings);
+            assert_eq!(geometry.default_size, (800, 720));
+            assert!(geometry.current_size(None).is_default);
+            let work = window::Rect {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 680,
+            };
+            let fitted = window::center_in_work(geometry.default_size, work);
+            geometry.set_bounds(fitted, false);
+            let snap = geometry.current_size(Some(work));
+            assert_eq!((snap.width, snap.height), (800, 680));
+            assert!(snap.is_default);
+            geometry.set_bounds(
+                window::Rect {
+                    width: 550,
+                    height: 630,
+                    ..fitted
+                },
+                false,
+            );
+            assert!(!geometry.current_size(Some(work)).is_default);
+        }
+    }
 
     #[test]
     fn url_whitelist_only_accepts_repo_prefix() {

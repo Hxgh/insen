@@ -3,8 +3,9 @@
     "windows": [{
       "label": "settings",
       "title": "应声",
-      "width": 620,
-      "height": 520,
+      "width": 800,
+      "height": 720,
+      "visible": false,
       "minWidth": 550,
       "minHeight": 460,
       "maximizable": true,

@@ -12,11 +12,9 @@ const prompts = {
 type Driver = keyof typeof prompts;
 
 export function setupDriver(refresh: () => void) {
-  const meter = document.getElementById("meter")!.parentElement!;
   const row = document.getElementById("driver")!;
   const message = document.getElementById("driverMessage")!;
   const action = document.getElementById("driverAction") as HTMLButtonElement;
-  meter.hidden = windows;
   let state: Driver | undefined;
   let busy = false;
   let live = false;
@@ -26,7 +24,6 @@ export function setupDriver(refresh: () => void) {
   function render() {
     const visible = !!state && state !== "ready" && !live;
     row.hidden = !visible;
-    meter.hidden = windows || visible;
     if (!visible || !state) return;
     const [text, label] = prompts[state];
     action.disabled = busy;

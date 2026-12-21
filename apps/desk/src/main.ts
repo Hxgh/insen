@@ -7,13 +7,16 @@ import { sections } from "./kit/panel";
 import { applyHeaderStyle, applyTheme, resolveHeaderStyle, type HeaderStyle, type ThemeMode } from "./kit/settings";
 import { setupWindow, windows } from "./window";
 import { setupBindings, type Mapping, type MappingCommand } from "./bindings";
+import { setupView } from "./view";
+import { setupPermissions, type PermissionCommand, type PermissionState } from "./permissions";
 import { setupDriver } from "./driver";
 import { RELEASES_URL, setupUpdates } from "./updates";
 
-type Status = Mapping & {
+type Status = Mapping & PermissionState & {
   connection: string;
   deviceName: string | null;
   battery: number | null;
+  power?: { wired: boolean | null; charging: boolean | null } | null;
   devices?: [string, string][];
   activeDevice?: string;
   streaming: boolean;
@@ -27,7 +30,7 @@ type Command =
   | { type: "status" | "resetBindings" | "useAsInput" | "refreshDevices" }
   | { type: "setGain"; percent: number }
   | { type: "selectDevice"; id: string }
-  | MappingCommand;
+  | MappingCommand | PermissionCommand;
 
 type WindowSizeSnapshot = {
   width: number;
@@ -84,25 +87,29 @@ const stopWindow = setupWindow();
 const el = (id: string) => document.getElementById(id)!;
 const gain = el("gain") as HTMLInputElement;
 const gainWrap = gain.parentElement as HTMLElement;
-const updateBindings = setupBindings(command => void request(command));
+const remoteView = setupView(el("remote"));
 const action = el("action") as HTMLButtonElement;
 const useAsInput = el("useAsInput") as HTMLButtonElement;
 const menu = el("actions");
 const device = el("device") as HTMLButtonElement;
 const defaults = el("defaults");
 const panel = el("panel") as HTMLDialogElement;
+const permissions = setupPermissions(panel, request, openBluetooth);
+const updateBindings = setupBindings(command => void request(command), remoteView, permissions.open);
 const themeSelect = el("themeSelect") as HTMLSelectElement;
 const headerSelect = el("headerSelect") as HTMLSelectElement;
 const panelSize = el("panelSize");
 const panelReset = el("panelReset") as HTMLButtonElement;
 const panelToast = el("panelToast");
 let confirmingReset = false;
-const meter = el("meter");
 const updateDriver = setupDriver(() => void request());
 const connectionNames: Record<string, string> = {
   denied: "蓝牙未授权",
   powered_off: "蓝牙已关闭",
   unsupported: "设备不受支持",
+  connecting: "正在识别遥控器",
+  discovering: "正在识别遥控器",
+  reconnecting: "正在识别遥控器",
 };
 const devices = el("devices");
 let deviceList = "";
@@ -111,10 +118,11 @@ let editing = false;
 let timer: number;
 let revision = 0;
 let status: Status | undefined;
+let failure = "";
+let starting = false;
 let notice = "";
 let clearNotice: number;
 let toastTimer = 0;
-let previousLevel = -1;
 let previousView = "";
 
 function showToast(message: string) {
@@ -228,14 +236,6 @@ function setGain(value: number) {
   gain.setAttribute("aria-valuetext", value + "%");
 }
 
-function showMeter(level: number) {
-  level = Math.max(0, Math.min(level, 100));
-  if (level === previousLevel) return;
-  previousLevel = level;
-  meter.setAttribute("aria-valuenow", String(level));
-  meter.style.setProperty("--level", level + "%");
-}
-
 function cancelReset() {
   if (!confirmingReset) return;
   confirmingReset = false;
@@ -253,34 +253,38 @@ function showMenu(open: boolean) {
   }
 }
 
-function render(s?: Status, incompatible = false) {
+function render(s?: Status) {
   status = s;
+  if (s) failure = "";
+  const stopped = failure === "应声未运行";
   const ready = s?.connection === "ready";
   const privacy = s?.connection === "denied";
   const powerOff = s?.connection === "powered_off";
   const state = el("state");
   const live = ready && s.micAvailable && s.streaming;
-  showMeter(live ? s.level : 0);
   updateBindings(s);
+  remoteView.sample(live ? s.level : undefined);
   const view = JSON.stringify([s?.connection, s?.model, s?.deviceName, s?.activeDevice,
-    s?.devices, s?.battery, s?.gain, s?.defaultInput, s?.micAvailable, live, incompatible, notice, editing]);
+    s?.bluetoothPermission, s?.accessibility, s?.inputMonitoring,
+    s?.devices, s?.battery, s?.power, s?.gain, s?.defaultInput, s?.micAvailable, live, failure, starting, notice, editing]);
   if (view === previousView) return;
   previousView = view;
+  permissions.render(s);
+  const scanning = !windows && ["connecting", "discovering", "reconnecting"].includes(s?.connection ?? "");
+  device.classList.toggle("scanning", scanning);
+  remoteView.device(windows ? "offline" : ready ? "ready" : scanning ? "scanning" : "absent", s?.activeDevice);
   state.textContent = notice || (windows ? "离线设置" : live ? "正在收音" : "");
   state.className = notice ? "warn" : live ? "live" : "";
-  let name = windows ? "无法读取设置" : incompatible ? "应声版本不匹配" : "应声未运行";
-  let detail = windows ? "" : incompatible ? "从菜单栏退出并重新打开应声" : "请从应用程序打开应声";
+  let name = windows ? "无法读取设置" : starting ? "正在启动应声" : failure || "正在连接应声";
+  const detail = failure === "应声版本不匹配" ? "从菜单栏退出并重新打开应声" : "";
   if (s) {
     if (windows) {
       name = "小米蓝牙遥控器";
-      detail = "";
     } else if (ready) {
       name = s.model === "RC003" ? "小米蓝牙遥控器 2 Pro"
         : s.model === "RC001" ? "小米蓝牙遥控器 2" : s.deviceName || "遥控器";
-      detail = "";
     } else {
-      name = connectionNames[s.connection] ?? "暂无可用遥控器";
-      detail = "";
+      name = connectionNames[s.connection] ?? "未识别到遥控器";
     }
   }
   const options = s?.devices ?? [];
@@ -303,7 +307,10 @@ function render(s?: Status, incompatible = false) {
       row.onclick = () => {
         showMenu(false);
         device.focus();
-        if (!current) void request({ type: "selectDevice", id });
+        if (!current) {
+          remoteView.switching();
+          void request({ type: "selectDevice", id });
+        }
       };
       return row;
     }));
@@ -317,17 +324,27 @@ function render(s?: Status, incompatible = false) {
   el("name").textContent = name;
   el("detail").textContent = detail;
   el("detail").hidden = !detail;
-  el("battery").hidden = !ready || s?.battery == null;
-  if (s?.battery != null) {
-    el("percent").textContent = s.battery + "%";
-    el("charge").setAttribute("width", String((15 * s.battery) / 100));
-    el("charge").classList.toggle("low", s.battery <= 15);
-  }
+  const battery = el("battery");
+  const power = ready && s.model === "RC003" ? s.power : null;
+  const level = ready ? s.battery : null;
+  // RC003 can report active charging without setting the wired power bit.
+  const supply = power?.charging ? "charging" : power?.wired ? "wired" : null;
+  const label = supply === "charging" ? "正在充电" : supply === "wired" ? "已接入电源" : "";
+  el("stage").toggleAttribute("data-wired", supply !== null);
+  battery.hidden = level == null && !supply;
+  if (supply) battery.dataset.power = supply;
+  else delete battery.dataset.power;
+  const percent = level == null ? "" : level + "%";
+  battery.title = [label, percent].filter(Boolean).join(" · ");
+  battery.setAttribute("aria-label", battery.title);
+  el("percent").textContent = percent;
+  el("charge").setAttribute("width", String((15 * (level ?? 0)) / 100));
+  el("charge").classList.toggle("low", level != null && level <= 15 && !power?.charging);
   useAsInput.hidden = windows || !ready || !s.micAvailable || s.streaming || s.defaultInput !== false;
   if (useAsInput.hidden && document.activeElement === useAsInput) el("refreshDevices").focus();
-  action.hidden = windows || !(privacy || powerOff);
-  action.textContent = privacy ? "隐私设置…" : "蓝牙设置…";
-  action.onclick = () => openBluetooth(privacy);
+  action.hidden = windows || starting || !(stopped || privacy || powerOff);
+  action.textContent = stopped ? "启动应声" : privacy ? "隐私设置…" : "蓝牙设置…";
+  action.onclick = stopped ? startCore : () => openBluetooth(privacy);
   el("bluetooth").textContent = privacy ? "蓝牙隐私设置…" : "蓝牙设置…";
   gain.disabled = !s;
   updateDriver(s?.micAvailable, live);
@@ -344,19 +361,27 @@ function report(error: unknown) {
   }, 2500);
 }
 
-async function request(command: Command = { type: "status" }) {
+async function request(command: Command = { type: "status" }, silent = false) {
+  // Older cores can only answer status; an unknown command closes their socket.
+  if (command.type === "checkPermissions" && status && status.accessibility == null) command = { type: "status" };
   window.clearTimeout(timer);
   const current = ++revision;
   try {
     const next = await invoke<Status>("request", { command });
     if (current === revision) {
       render(next);
+      if (command.type === "checkPermissions" && !silent && panel.open && next.accessibility != null) {
+        showToast("已重新检查权限");
+      }
       if (command.type === "resetBindings" && panel.open) showToast("已恢复默认按键");
     }
   } catch (error) {
     if (current !== revision) return;
-    if (command.type === "status") render(undefined, error === "应声版本不匹配");
-    else showToast(String(error));
+    if (command.type === "status" || command.type === "checkPermissions") {
+      failure = error === "应声未运行" || error === "应声版本不匹配" ? error : "应声暂未响应";
+      render();
+    }
+    if (command.type !== "status" && !silent) showToast(String(error));
   } finally {
     if (!windows && current === revision && !document.hidden) {
       timer = window.setTimeout(request, status?.streaming || status?.pressed?.length ? 60 :
@@ -365,8 +390,22 @@ async function request(command: Command = { type: "status" }) {
   }
 }
 
+async function startCore() {
+  if (starting) return;
+  starting = true;
+  render(status);
+  try {
+    await invoke("start_core");
+  } catch (error) {
+    showToast(String(error));
+  } finally {
+    starting = false;
+    void request();
+  }
+}
+
 function openBluetooth(privacy: boolean) {
-  invoke("open_bluetooth", { privacy }).catch(report);
+  invoke("open_bluetooth", { privacy }).catch(error => showToast(String(error)));
 }
 
 gain.oninput = () => {
@@ -388,9 +427,10 @@ el("refreshDevices").onclick = () => {
   showMenu(false);
   device.focus();
   void request({ type: "refreshDevices" });
-  const arrow = device.querySelector("svg");
   if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    arrow?.animate([{ opacity: .2 }, { opacity: 1 }], 450);
+    device.querySelector("svg")?.animate([{ transform: "rotate(0)" }, { transform: "rotate(360deg)" }],
+      { duration: 640, easing: "ease-in-out" });
+    remoteView.refresh();
   }
 };
 el("bluetooth").onclick = () => {
@@ -452,6 +492,7 @@ document.addEventListener("visibilitychange", () => {
   else void request();
 });
 window.addEventListener("pagehide", () => {
+  remoteView.dispose();
   stopWindow();
   stopSections();
   updatesCtrl.dispose();

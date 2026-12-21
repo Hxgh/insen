@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { windows } from "./window";
 import { keyIcon, labels, mountRemote, type Button } from "./remote";
+import type { RemoteView } from "./view";
 
 type Mode = "hold" | "tap";
 type Binding = { keys: number[]; mode: Mode };
@@ -18,7 +19,7 @@ export type Mapping = {
 };
 export type MappingCommand =
   | { type: "setBinding"; button: Button; binding: Binding | null }
-  | { type: "retryMapping" | "authorizeMapping" };
+  | { type: "retryMapping" };
 
 const el = (id: string) => document.getElementById(id)!;
 const btn = (id: string) => el(id) as HTMLButtonElement;
@@ -63,14 +64,14 @@ for (const [code, id, name] of [...modifiers, ...primaryKeys]) {
 
 type Update = { state: "preview" | "done" | "cancel" | "invalid"; keys: number[] };
 const notices: Record<string, [string, string]> = {
-  input: ["需要输入监控权限", "前往设置…"],
-  accessibility: ["发送快捷键需要辅助功能权限", "前往设置…"],
+  input: ["需要输入监控权限", "查看权限…"],
+  accessibility: ["需要辅助功能权限", "查看权限…"],
   conflict: ["按键映射冲突", "重试"],
   device: ["未识别遥控器按键", "重试"],
   pending: ["松开语音键后生效", ""],
 };
 
-export function setupBindings(send: (command: MappingCommand) => void) {
+export function setupBindings(send: (command: MappingCommand) => void, view: RemoteView, openPermissions: () => void) {
   let selected: Button = "voice";
   let state: Mapping | undefined;
   let recording = false;
@@ -95,7 +96,10 @@ export function setupBindings(send: (command: MappingCommand) => void) {
   });
   const stage = el("stage");
   const editor = el("editor");
-  const grant = btn("grant");
+  const overview = btn("overview");
+  const peek = el("peek");
+  let mapped = false;
+  const blocked = btn("blocked");
   const layout: Record<"left" | "right", Button[]> = {
     left: ["power", "up", "left", "down", "back", "home", "menu"],
     right: ["voice", "ok", "right", "volumeUp", "volumeDown", "tv"],
@@ -145,27 +149,11 @@ export function setupBindings(send: (command: MappingCommand) => void) {
     return value;
   }
   let origin: HTMLElement | SVGElement | undefined;
-  function moveEditor(target?: HTMLElement) {
-    const animate = !matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const before = animate ? rows.map(({ slot }) => slot.offsetTop + slot.offsetHeight / 2) : [];
-    editor.hidden = !target;
-    (target ?? stage).append(editor);
-    editor.scrollTop = 0;
-    if (!animate) return;
-    const easing = getComputedStyle(stage).getPropertyValue("--kit-ease").trim();
-    for (const [i, { slot, row }] of rows.entries()) {
-      const dy = before[i] - slot.offsetTop - slot.offsetHeight / 2;
-      if (dy && slot !== target) row.animate(
-        [{ transform: `translateY(${dy}px)` }, { transform: "none" }],
-        { duration: 180, easing },
-      );
-    }
-  }
   function closeEditor(focus: boolean) {
     if (editor.hidden) return;
     if (recording) stop();
     showTip(false);
-    moveEditor();
+    editor.hidden = true;
     pointed = focused = undefined;
     paint();
     if (focus) origin?.focus({ preventScroll: true });
@@ -180,28 +168,45 @@ export function setupBindings(send: (command: MappingCommand) => void) {
     origin = row ?? face(key);
     error = "";
     pointed = focused = undefined;
-    const { slot } = rows.find(item => item.key === selected)!;
+    editor.hidden = false;
+    editor.scrollTop = 0;
     renderEditor();
-    moveEditor(slot);
     paint();
     if (keyboard) capture.focus({ preventScroll: true });
   }
   btn("closeEditor").onclick = () => closeEditor(true);
+  overview.onclick = () => {
+    mapped = !mapped || !editor.hidden;
+    overview.setAttribute("aria-pressed", String(mapped));
+    closeEditor(false);
+    pointed = focused = undefined;
+    paint();
+  };
   document.addEventListener("click", event => {
-    if (!(event.target as Element).closest("#editor, .key-map button, [data-key]")) closeEditor(false);
+    if (!(event.target as Element).closest("#editor, .key-map button, [data-key], #overview, #panel")) closeEditor(false);
   }, true);
   document.addEventListener("keydown", event => {
     if (event.key !== "Escape" || event.defaultPrevented || recording || document.querySelector("dialog[open]")) return;
     if (!tip.hidden) {
       showTip(false);
       help.focus();
-    } else closeEditor(true);
+    } else if (!editor.hidden) closeEditor(true);
+    else if (mapped && el("actions").hidden) {
+      overview.click();
+      overview.focus();
+    }
   });
   let pointed: Button | undefined;
   let focused: Button | undefined;
   let pulse: Button | undefined;
+  let recent: Button | undefined;
   let timer = 0;
-  const remote = mountRemote(el("remote"), selectKey, highlight);
+  let settle = 0;
+  let heldKey: Button | undefined;
+  const remote = mountRemote(el("remote"), selectKey, highlight, svg => view.mount(svg, key => {
+    heldKey = key;
+    paint();
+  }));
   function highlight(key: Button, event: Event) {
     if (event.type === "pointerenter") pointed = key;
     if (event.type === "pointerleave" && pointed === key) pointed = undefined;
@@ -215,7 +220,7 @@ export function setupBindings(send: (command: MappingCommand) => void) {
   const rows = (["left", "right"] as const).flatMap(side => layout[side].map(key => {
     const row = document.createElement("button");
     const slot = document.createElement("div");
-    const lock = grant.querySelector("svg")!.cloneNode(true) as SVGElement;
+    const lock = blocked.querySelector("svg")!.cloneNode(true) as SVGElement;
     lock.classList.add("lock");
     row.type = "button";
     row.setAttribute("aria-controls", "editor");
@@ -223,14 +228,43 @@ export function setupBindings(send: (command: MappingCommand) => void) {
     row.onclick = event => selectKey(key, event.detail === 0, row);
     el(side + "Keys").append(slot);
     row.onpointerenter = row.onpointerleave = row.onfocus = row.onblur = event => highlight(key, event);
-    return { key, slot, lock, row };
+    return { key, lock, row };
   }));
+  function showAction(key: Button | undefined, pressed: boolean) {
+    peek.hidden = !key;
+    if (!key) return;
+    const side = layout.left.includes(key) ? "left" : "right";
+    const locked = state?.blockedButtons?.includes(key);
+    const title = describe(key) + (locked ? " · 待授权" : "");
+    if (peek.dataset.action !== key || peek.title !== title) {
+      peek.dataset.action = key;
+      peek.title = title;
+      const action = actionIcon(key, state?.bindings[key]);
+      if (locked) action.append(rows.find(item => item.key === key)!.lock.cloneNode(true));
+      peek.replaceChildren(keyIcon(key), action);
+    }
+    peek.className = side;
+    if (pressed) {
+      peek.style.top = "50%";
+    } else {
+      const box = face(key).querySelector(".cap")!.getBoundingClientRect();
+      const bounds = stage.getBoundingClientRect();
+      peek.style.top = (box.top + box.height / 2 - bounds.y) / bounds.height * 100 + "%";
+    }
+  }
   function paint() {
     const physical = state?.pressed ?? [];
     const editing = editor.hidden ? undefined : selected;
     const previewKey = pointed ?? focused;
-    const down = (key: Button) => physical.includes(key) || (key === "voice" && !!state?.streaming) || key === pulse;
+    const down = (key: Button) => physical.includes(key) || (key === "voice" && !!state?.streaming)
+      || key === pulse || key === heldKey;
     remote(state?.model ?? null, editing, previewKey === editing ? undefined : previewKey, down);
+    const pressed = physical.at(-1) ?? heldKey ?? recent;
+    const scene = editing ? (layout.left.includes(editing) ? "left" : "right")
+      : mapped ? "map" : down("voice") ? "voice" : pressed ? "press" : "idle";
+    view.show(scene, editing ?? (scene === "press" ? pressed : undefined));
+    showAction(scene === "press" ? pressed : scene === "idle" ? previewKey : undefined, !!pressed);
+    stage.classList.toggle("inspecting", !!(physical.length || heldKey || pulse || previewKey || state?.streaming));
     for (const { key, row } of rows) {
       row.classList.toggle("active", key === previewKey);
       row.classList.toggle("down", down(key));
@@ -241,25 +275,23 @@ export function setupBindings(send: (command: MappingCommand) => void) {
 
   function renderList() {
     btn("defaults").disabled = !state;
-    const permission = state?.mapping === "accessibility" ? "辅助功能"
-      : state?.mapping === "input" || state?.inputMonitoring === false ? "输入监控" : "";
-    el("permissionRow").hidden = windows || state?.connection !== "ready" || !permission;
-    el("permissionName").textContent = permission;
-    el("permissionPurpose").textContent = permission === "辅助功能" ? "允许应声发送快捷键" : "允许应声识别遥控器按键";
-    grant.setAttribute("aria-label", "前往系统设置，允许" + permission);
+    const missing = state?.connection === "ready" ? state.blockedButtons ?? [] : [];
+    blocked.hidden = windows || !missing.length;
+    blocked.querySelector("span")!.textContent = missing.length > 2
+      ? `${missing.length} 个按键待授权` : missing.map(key => labels[key]).join("、") + "键待授权";
     for (const { key, lock, row } of rows) {
       const binding = state?.bindings[key];
       row.disabled = !state;
       const trigger = binding ? (binding.mode === "tap" ? "点按" : "按住") : "";
-      const blocked = !!state?.blockedButtons?.includes(key);
+      const locked = missing.includes(key);
       const action = actionIcon(key, binding);
-      if (blocked) action.append(lock);
+      if (locked) action.append(lock);
       row.replaceChildren(keyIcon(key), action);
-      row.title = [labels[key] + "键", trigger, describe(key), blocked && "待授权"].filter(Boolean).join(" · ");
+      row.title = [labels[key] + "键", trigger, describe(key), locked && "待授权"].filter(Boolean).join(" · ");
       row.setAttribute("aria-label", row.title);
     }
   }
-  grant.onclick = () => send({ type: "authorizeMapping" });
+  blocked.onclick = openPermissions;
 
   function render() {
     paint();
@@ -406,9 +438,10 @@ export function setupBindings(send: (command: MappingCommand) => void) {
     for (const radio of modes) radio.checked = radio.value === binding?.mode;
     if (binding) send({ type: "setBinding", button: selected, binding: { ...binding, mode: next } });
   };
-  el("resolve").onclick = () => send({
-    type: ["input", "accessibility"].includes(state?.mapping ?? "") ? "authorizeMapping" : "retryMapping",
-  });
+  el("resolve").onclick = () => {
+    if (["input", "accessibility"].includes(state?.mapping ?? "")) openPermissions();
+    else send({ type: "retryMapping" });
+  };
   document.addEventListener("pointerdown", event => {
     if (recording && !el("recorder").contains(event.target as Node)) stop();
   });
@@ -423,12 +456,16 @@ export function setupBindings(send: (command: MappingCommand) => void) {
     const changed = state?.streaming !== next?.streaming || state?.pressed?.join() !== next?.pressed?.join()
       || state?.lastPress?.[0] !== next?.lastPress?.[0];
     if (!next?.lastPress) {
-      pulse = undefined;
+      pulse = recent = undefined;
       clearTimeout(timer);
+      clearTimeout(settle);
     } else if (state && next.lastPress[0] !== state.lastPress?.[0]) {
       pulse = next.lastPress[1];
+      recent = pulse === "voice" ? undefined : pulse;
       clearTimeout(timer);
+      clearTimeout(settle);
       timer = window.setTimeout(() => { pulse = undefined; paint(); }, 175);
+      if (recent) settle = window.setTimeout(() => { recent = undefined; paint(); }, 680);
     }
     state = next;
     const view = JSON.stringify([next?.model, next?.connection, next?.inputMonitoring, next?.mapping, next?.bindings, next?.blockedButtons,

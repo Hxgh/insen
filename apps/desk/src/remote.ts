@@ -19,13 +19,19 @@ function draw(container: HTMLElement, pro: boolean) {
     style = "round", angle = 0) => `
     <g data-key="${name}" data-angle="${angle}"
        role="button" tabindex="0" aria-controls="editor" aria-label="${labels[name]}键"
-       transform="translate(${x} ${y}) rotate(${angle})" class="${style}">
+       transform="translate(${x} ${y})" class="${style}">
       <title>${labels[name]}键</title>
       ${style === "top" ? '<circle r="29" fill="transparent"/>' : ""}
-      <path class="cap" d="${outline}"/>
-      ${pro && style === "rocker" ? '<circle class="end" r="26.5"/>' : ""}
-      <path class="legend" d="${symbol}"/>
-      <path class="feedback" aria-hidden="true" d="${outline}"/>
+      ${style === "round" || style === "top" ? `<path class="seat" d="${outline}"/>` : ""}
+      <g class="plunger">
+        <g transform="rotate(${angle})">
+          <path class="cap" d="${outline}"/>
+          ${pro && style === "rocker" ? '<circle class="end" r="26.5"/>' : ""}
+          <path class="legend" d="${symbol}"/>
+          <path class="feedback" aria-hidden="true" d="${outline}"/>
+          <path class="locator" aria-hidden="true" d="${outline}"/>
+        </g>
+      </g>
     </g>`;
   const direction = (name: Button, angle: number) =>
     key(name, 0, ring, pro ? "M-51-51A72.12 72.12 0 0 1 51-51L27-27A38.18 38.18 0 0 0-27-27Z"
@@ -38,14 +44,13 @@ function draw(container: HTMLElement, pro: boolean) {
   container.innerHTML = `
     <svg class="handset ${pro ? "pro" : ""}" viewBox="${-w/2} 0 ${w} ${h}"
          role="group" aria-label="遥控器按键">
-      <rect class="body" x="${1-w/2}" y="1" width="${w-2}" height="${h-2}" rx="${pro ? 3 : 19}" ry="${pro ? 2 : 5}"/>
       ${key("power", -side, top, topKey, "M0-8v7M-5-5a7 7 0 1 0 10 0", "top")}
       ${key("voice", side, top, topKey, mic, "top")}
-      <circle class="pad" cy="${ring}" r="${pro ? 72 : 70.5}"/>
+      <circle class="pad" transform="translate(0 ${ring})" r="${pro ? 72 : 70.5}"/>
       ${direction("up", 0)}${direction("left", -90)}${direction("right", 90)}${direction("down", 180)}
       ${key("ok", 0, ring, disc(pro ? 38 : 35), "", "center")}
       ${key("back", -column, row, disc(28), "M3-6.5l-7 6.5 7 6.5")}
-      ${pro ? `<rect class="bridge" x="${column-28}" y="${row-28}" width="56" height="${pitch+56}" rx="28"/>` : ""}
+      ${pro ? `<rect class="bridge" transform="translate(${column} ${row})" x="-28" y="-28" width="56" height="${pitch+56}" rx="28"/>` : ""}
       ${key("volumeUp", column, row, `M-28 ${pitch/2}V0a28 28 0 0 1 56 0V${pitch/2}Z`, "M-6 0H6M0-6V6", "rocker")}
       ${key("home", -column, row+pitch, disc(28), "M-5.5 6V-2L0-6.5 5.5-2V6Z")}
       ${key("volumeDown", column, row+pitch, `M-28 -${pitch/2}V0a28 28 0 0 0 56 0V-${pitch/2}Z`, "M-6 0H6", "rocker")}
@@ -90,13 +95,14 @@ export function keyIcon(key: Button) {
 }
 
 export function mountRemote(container: HTMLElement, onSelect: (key: Button, keyboard: boolean) => void,
-  highlight: (key: Button, event: Event) => void) {
+  highlight: (key: Button, event: Event) => void, onDraw: (svg: SVGSVGElement) => void) {
   let pro: boolean | undefined;
   let keys: NodeListOf<SVGGElement>;
   return (model: string | null, selected: Button | undefined, preview: Button | undefined, down: (key: Button) => boolean) => {
     if (pro !== (model === "RC003")) {
       pro = model === "RC003";
       draw(container, pro);
+      onDraw(container.querySelector("svg")!);
       keys = container.querySelectorAll<SVGGElement>("[data-key]");
       keys.forEach(key => {
         const name = key.dataset.key as Button;

@@ -109,7 +109,7 @@ plutil -replace CFBundleExecutable -string insen-desk "$info"
 plutil -replace CFBundleName -string 应声设置 "$info"
 plutil -replace CFBundleDisplayName -string 应声设置 "$info"
 for key in LSUIElement NSSupportsAutomaticTermination NSInputMonitoringUsageDescription \
-    NSBluetoothAlwaysUsageDescription NSBluetoothPeripheralUsageDescription; do
+    NSBluetoothAlwaysUsageDescription NSBluetoothPeripheralUsageDescription NSMicrophoneUsageDescription; do
   plutil -remove "$key" "$info"
 done
 

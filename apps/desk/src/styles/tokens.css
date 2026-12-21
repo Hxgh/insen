@@ -13,6 +13,5 @@
 
   --remote-body: light-dark(#e2e2e2, #696969);
   --remote-key: light-dark(#303030, #181818);
-  --remote-edge: light-dark(#c9c9c9, #797979);
   --remote-legend: #ffffff;
 }

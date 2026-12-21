@@ -5,11 +5,11 @@ use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File},
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::Shutdown,
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const SOCKET: &str = "core.sock";
@@ -79,28 +79,110 @@ fn respond(stream: UnixStream, core: &Core) -> Result<()> {
     send(&stream, &result)
 }
 
-pub fn request(dir: &Path, command: CoreCommand) -> Result<CoreStatus, String> {
+// Only a missing or stale socket means there is no listener. A slow or
+// incompatible listener must never be treated as permission to launch another.
+fn try_request(dir: &Path, command: CoreCommand) -> Result<Option<CoreStatus>, String> {
+    let stream = match UnixStream::connect(dir.join(SOCKET)) {
+        Ok(stream) => stream,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
+            return Ok(None);
+        }
+        Err(_) => return Err("无法连接应声".into()),
+    };
     let exchange = || -> Result<Result<CoreStatus, String>> {
-        let stream = UnixStream::connect(dir.join(SOCKET))?;
         send(&stream, &command)?;
         receive(&stream)
     };
-    exchange().map_err(|error| {
-        if error
-            .downcast_ref::<serde_json::Error>()
-            .is_some_and(serde_json::Error::is_data)
-        {
-            "应声版本不匹配".to_owned()
-        } else {
-            "应声未运行".to_owned()
+    exchange()
+        .map_err(|error| {
+            if error
+                .downcast_ref::<serde_json::Error>()
+                .is_some_and(serde_json::Error::is_data)
+            {
+                "应声版本不匹配".to_owned()
+            } else {
+                "应声暂未响应".to_owned()
+            }
+        })?
+        .map(Some)
+}
+
+pub fn request(dir: &Path, command: CoreCommand) -> Result<CoreStatus, String> {
+    try_request(dir, command)?.ok_or_else(|| "应声未运行".into())
+}
+
+/// Used only at login recovery or on explicit retry, never by status polling.
+pub fn ensure_running(
+    dir: &Path,
+    launch: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if try_request(dir, CoreCommand::Status)?.is_some() {
+        return Ok(());
+    }
+    launch()?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if try_request(dir, CoreCommand::Status)?.is_some() {
+            return Ok(());
         }
-    })?
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    Err("应声启动超时".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn startup_recovers_missing_and_stale_sockets_but_never_restarts_a_listener() {
+        for stale in [false, true] {
+            let temp = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = temp.path();
+            if stale {
+                drop(UnixListener::bind(dir.join(SOCKET)).unwrap());
+            }
+            let mut worker = None;
+            ensure_running(dir, || {
+                let path = dir.to_owned();
+                worker = Some(std::thread::spawn(move || {
+                    let endpoint = Endpoint::bind(&path).unwrap();
+                    let (core, _events) = Core::new(path, |_| {}, || {}).unwrap();
+                    for _ in 0..2 {
+                        let stream = endpoint.listener.accept().unwrap().0;
+                        assert!(matches!(receive(&stream).unwrap(), CoreCommand::Status));
+                        send(&stream, &Ok::<_, String>(core.status())).unwrap();
+                    }
+                }));
+                Ok(())
+            })
+            .unwrap();
+            ensure_running(dir, || panic!("already running")).unwrap();
+            worker.unwrap().join().unwrap();
+            assert_eq!(request(dir, CoreCommand::Status).unwrap_err(), "应声未运行");
+            assert_eq!(
+                ensure_running(dir, || Err("launch failed".into())).unwrap_err(),
+                "launch failed"
+            );
+        }
+    }
+
+    #[test]
+    fn broken_response_is_not_a_missing_core() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = temp.path();
+        let listener = UnixListener::bind(dir.join(SOCKET)).unwrap();
+        let worker = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let _: CoreCommand = receive(&stream).unwrap();
+        });
+        assert_eq!(
+            ensure_running(dir, || panic!("listener accepted the request")).unwrap_err(),
+            "应声暂未响应"
+        );
+        worker.join().unwrap();
+    }
 
     #[test]
     fn pre_upgrade_core_is_not_reported_as_stopped() {
@@ -121,7 +203,7 @@ mod tests {
             .unwrap();
         });
         assert_eq!(
-            request(dir, CoreCommand::Status).unwrap_err(),
+            ensure_running(dir, || panic!("incompatible listener")).unwrap_err(),
             "应声版本不匹配"
         );
         worker.join().unwrap();

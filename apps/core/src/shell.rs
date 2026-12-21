@@ -15,8 +15,8 @@ use objc2_app_kit::{
     NSWorkspaceDidWakeNotification, NSWorkspaceOpenConfiguration, NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSBundle, NSData, NSNotification, NSObject, NSObjectProtocol, NSPoint,
-    NSSize, NSString, NSURL, ns_string,
+    MainThreadMarker, NSArray, NSBundle, NSData, NSNotification, NSObject, NSObjectProtocol,
+    NSPoint, NSSize, NSString, NSURL, ns_string,
 };
 use std::{
     cell::{Cell, OnceCell},
@@ -92,17 +92,6 @@ fn settings_url() -> Option<Retained<NSURL>> {
             ns_string!("Contents/Helpers/InsenSettings.app"),
             true,
         )
-}
-
-fn open_settings() {
-    let Some(url) = settings_url() else { return };
-    let config = NSWorkspaceOpenConfiguration::configuration();
-    config.setActivates(true);
-    config.setAddsToRecentItems(false);
-    config.setCreatesNewApplicationInstance(false);
-    config.setAllowsRunningApplicationSubstitution(false);
-    NSWorkspace::sharedWorkspace()
-        .openApplicationAtURL_configuration_completionHandler(&url, &config, None);
 }
 
 fn close_settings() {
@@ -183,6 +172,21 @@ fn presentation(status: &CoreStatus) -> (Icon, String) {
 }
 
 impl InsenDelegate {
+    fn open_settings(&self) {
+        let Some(url) = settings_url() else { return };
+        if let Some(controller) = self.ivars().controller.get() {
+            controller.refresh_power();
+        }
+        let config = NSWorkspaceOpenConfiguration::configuration();
+        config.setArguments(&NSArray::from_slice(&[ns_string!("--settings")]));
+        config.setActivates(true);
+        config.setAddsToRecentItems(false);
+        config.setCreatesNewApplicationInstance(false);
+        config.setAllowsRunningApplicationSubstitution(false);
+        NSWorkspace::sharedWorkspace()
+            .openApplicationAtURL_configuration_completionHandler(&url, &config, None);
+    }
+
     fn install(&self) {
         let mtm = self.mtm();
         let state = self.ivars();
@@ -268,14 +272,14 @@ define_class!(
             let state = self.ivars();
             if let Some(events) = state.events.take() {
                 self.install();
-                state.controller.get_or_init(|| bluetooth::start(events, state.core.preferred()));
+                state.controller.get_or_init(|| bluetooth::start(events, state.core.clone()));
             }
         }
 
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn reopen(&self, _app: &NSApplication, _visible: bool) -> bool {
             if self.ivars().controller.get().is_some() {
-                open_settings();
+                self.open_settings();
             }
             false
         }
@@ -305,13 +309,13 @@ define_class!(
                     None, NSPoint::new(0.0, y), Some(button),
                 );
             } else {
-                open_settings();
+                self.open_settings();
             }
         }
 
         #[unsafe(method(insenSettings:))]
         fn settings(&self, _item: &NSMenuItem) {
-            open_settings();
+            self.open_settings();
         }
 
         #[unsafe(method(insenQuit:))]

@@ -2,8 +2,8 @@
 //! all run on AppKit's main thread. Only owned values cross into the audio core.
 
 use crate::{
-    admission,
-    bluetooth::Event,
+    Core, admission,
+    bluetooth::{Event, Power},
     protocol::{
         ATVV_AUDIO_UUID, ATVV_CONTROL_UUID, ATVV_SERVICE_UUID, ATVV_TRANSMIT_UUID, Capabilities,
         GET_CAPABILITIES_V10, MicCommand,
@@ -28,16 +28,28 @@ const INFO: &str = "180A";
 const MODEL: &str = "2A24";
 const BATTERY: &str = "180F";
 const LEVEL: &str = "2A19";
+const LEVEL_STATUS: &str = "2BED";
 const RETRIES: [f64; 2] = [3.0, 10.0];
 const REFRESH: f64 = 5.0;
 
 pub struct Controller(Retained<InsenBluetooth>);
 
-pub fn start(events: Sender<Event>, preferred: Option<String>) -> Controller {
+pub(crate) fn bluetooth_permission() -> Option<bool> {
+    use objc2_core_bluetooth::{CBManager, CBManagerAuthorization};
+    // SAFETY: the class property is read-only and never starts a manager or prompts.
+    match unsafe { CBManager::authorization_class() } {
+        CBManagerAuthorization::AllowedAlways => Some(true),
+        CBManagerAuthorization::Denied | CBManagerAuthorization::Restricted => Some(false),
+        _ => None,
+    }
+}
+
+pub fn start(events: Sender<Event>, core: Core) -> Controller {
     let mtm = MainThreadMarker::new().expect("CoreBluetooth requires the main run loop");
     let delegate = InsenBluetooth::alloc(mtm).set_ivars(RefCell::new(Bridge {
         events,
-        preferred,
+        preferred: core.preferred(),
+        core,
         skipped: None,
         target: None,
         attempts: 0,
@@ -53,6 +65,15 @@ pub fn start(events: Sender<Event>, preferred: Option<String>) -> Controller {
 }
 
 impl Controller {
+    pub fn refresh_power(&self) {
+        let mut state = self.0.ivars().borrow_mut();
+        if state.phase == Phase::Ready
+            && let Some(remote) = state.remote.as_mut()
+        {
+            remote.read_power(true);
+        }
+    }
+
     pub fn refresh_devices(&self) {
         let mut state = self.0.ivars().borrow_mut();
         // Keep the current audio subscription and any in-flight handshake intact.
@@ -120,6 +141,7 @@ enum Phase {
 
 struct Bridge {
     events: Sender<Event>,
+    core: Core,
     preferred: Option<String>,
     skipped: Option<String>,
     target: Option<String>,
@@ -140,6 +162,8 @@ struct Remote {
     handshake: Handshake,
     battery: Option<u8>,
     battery_reader: Option<(Retained<CBCharacteristic>, Instant)>,
+    power: PowerSync,
+    power_reader: Option<Retained<CBCharacteristic>>,
     caps: Option<Capabilities>,
     active_session: Option<(u8, Instant)>,
 }
@@ -222,8 +246,26 @@ impl Remote {
         }
     }
 
-    // Refresh read-only batteries after speech, without waking an idle remote.
-    fn refresh_battery(&mut self) {
+    fn read_power(&mut self, force: bool) {
+        let Some(power) = &self.power_reader else {
+            return;
+        };
+        self.power.pending |= force;
+        // SAFETY: only a readable characteristic of this peripheral is stored.
+        let notifying = unsafe { power.isNotifying() };
+        if self
+            .power
+            .begin_read(Instant::now(), notifying, self.active_session.is_some())
+        {
+            unsafe { self.device.readValueForCharacteristic(power) };
+        }
+    }
+
+    // Piggyback retries on discovery only while settings is requesting status.
+    fn refresh_battery(&mut self, visible: bool) {
+        if visible {
+            self.read_power(false);
+        }
         if let Some((level, last)) = &mut self.battery_reader
             && last.elapsed().as_secs() >= 300
             && !unsafe { level.isNotifying() }
@@ -232,6 +274,38 @@ impl Remote {
             // SAFETY: only a readable characteristic on the current device is saved.
             unsafe { self.device.readValueForCharacteristic(level) };
         }
+    }
+}
+
+#[derive(Default)]
+struct PowerSync {
+    value: Option<Power>,
+    last_read: Option<Instant>,
+    pending: bool,
+}
+
+impl PowerSync {
+    fn begin_read(&mut self, now: Instant, notifying: bool, recording: bool) -> bool {
+        if recording || (notifying && !self.pending && self.value.is_some()) {
+            return false;
+        }
+        if self
+            .last_read
+            .is_some_and(|last| now.duration_since(last).as_secs_f64() < 1.0)
+        {
+            return false;
+        }
+        self.last_read = Some(now);
+        self.pending = true;
+        true
+    }
+
+    fn receive(&mut self, data: Option<&[u8]>) -> Option<Power> {
+        // Keep the previous snapshot on a failed read and retry on the next
+        // visible, idle discovery tick, even if notifications are enabled.
+        let next = data.and_then(Power::decode)?;
+        self.pending = next.charging.is_none() && next.wired != Some(true);
+        (self.value.replace(next) != Some(next)).then_some(next)
     }
 }
 
@@ -254,12 +328,16 @@ impl Bridge {
                 caps,
             };
             let battery = remote.battery;
+            let power = remote.power.value;
             self.phase = Phase::Ready;
             self.cancel_timer();
             self.arm(delegate, REFRESH);
             self.emit(ready);
             if let Some(level) = battery {
                 self.emit(Event::Battery(level));
+            }
+            if power.is_some() {
+                self.emit(Event::Power(power));
             }
             return;
         }
@@ -297,7 +375,7 @@ impl Bridge {
             }
             0x00 => {
                 remote.active_session = None;
-                remote.refresh_battery();
+                remote.refresh_battery(self.core.settings_active());
             }
             0x0A if bytes.len() >= 7 => {}
             _ => return,
@@ -462,6 +540,12 @@ impl Bridge {
                 .collect(),
         ));
         if self.phase == Phase::Ready {
+            if let Some(remote) = self.remote.as_mut()
+                && remote.active_session.is_none()
+                && self.core.settings_active()
+            {
+                remote.refresh_battery(true);
+            }
             self.attempts = 0;
             self.skipped = None;
             self.arm(delegate, REFRESH);
@@ -490,6 +574,8 @@ impl Bridge {
             handshake: Handshake::default(),
             battery: None,
             battery_reader: None,
+            power: PowerSync::default(),
+            power_reader: None,
             caps: None,
             active_session: None,
         });
@@ -585,7 +671,7 @@ define_class!(
                         info = true;
                         uuids(&[MODEL])
                     },
-                    BATTERY => uuids(&[LEVEL]),
+                    BATTERY => uuids(&[LEVEL, LEVEL_STATUS]),
                     _ => continue,
                 };
                 unsafe { device.discoverCharacteristics_forService(Some(&characteristics), &service); }
@@ -615,6 +701,18 @@ define_class!(
                         (INFO, MODEL) if flags.contains(Flags::Read) => {
                             model_found = true;
                             device.readValueForCharacteristic(&ch);
+                        }
+                        (BATTERY, LEVEL_STATUS) => {
+                            if flags.contains(Flags::Read) {
+                                remote.power_reader = Some(ch.clone());
+                            }
+                            // Subscribe before the snapshot so plug changes cannot
+                            // fall between the first read and notification setup.
+                            if notify {
+                                device.setNotifyValue_forCharacteristic(true, &ch);
+                            } else {
+                                remote.read_power(true);
+                            }
                         }
                         (BATTERY, LEVEL) => {
                             if flags.contains(Flags::Read) {
@@ -652,6 +750,10 @@ define_class!(
                 remote.handshake.audio_subscribed = enabled;
             } else if remote.control.as_deref().is_some_and(|control| ptr::eq(ch, control)) {
                 remote.handshake.control_subscribed = enabled;
+            } else if remote.power_reader.as_deref().is_some_and(|power| ptr::eq(power, ch)) {
+                // A failed subscription can still support explicit reads.
+                remote.read_power(true);
+                return;
             } else {
                 return;
             }
@@ -682,6 +784,9 @@ define_class!(
                     ATVV_SERVICE_UUID | INFO => return state.failed(self, "disconnected"),
                     BATTERY => if let Some(remote) = state.remote.as_mut() {
                         remote.battery_reader = None;
+                        remote.power_reader = None;
+                        remote.power = PowerSync::default();
+                        state.emit(Event::Power(None));
                     },
                     _ => {}
                 }
@@ -718,6 +823,13 @@ define_class!(
                     remote.battery = Some(level);
                     if remote.caps.is_some() { state.emit(Event::Battery(level)); }
                 }
+                LEVEL_STATUS => {
+                    if let Some(power) = remote.power.receive(value.as_deref())
+                        && remote.caps.is_some()
+                    {
+                        state.emit(Event::Power(Some(power)));
+                    }
+                }
                 _ => {}
             }
         }
@@ -730,6 +842,43 @@ mod tests {
     use objc2::ClassType;
 
     const CAPS: &[u8] = &[0x0B, 1, 0, 3, 3, 0, 120];
+
+    #[test]
+    fn notifying_power_retries_a_missing_snapshot_then_waits_for_changes() {
+        let mut sync = PowerSync::default();
+        let now = Instant::now();
+        let tick = std::time::Duration::from_secs_f64(REFRESH);
+        assert!(sync.begin_read(now, true, false));
+        assert_eq!(sync.receive(None), None);
+        assert!(!sync.begin_read(now, true, false));
+        assert!(sync.begin_read(now + tick, true, false));
+        let charging = sync.receive(Some(&[0, 0x21, 0])).unwrap();
+        assert_eq!(charging.charging, Some(true));
+        assert!(!sync.begin_read(now + tick * 2, true, false));
+        assert!(sync.begin_read(now + tick * 2, false, false));
+    }
+
+    #[test]
+    fn reopening_while_speaking_defers_snapshot_and_read_errors_do_not_unplug() {
+        let mut sync = PowerSync::default();
+        let now = Instant::now();
+        let tick = std::time::Duration::from_secs_f64(REFRESH);
+        let charging = sync.receive(Some(&[0, 0x21, 0]));
+        sync.pending = true;
+        assert!(!sync.begin_read(now, true, true));
+        assert!(sync.begin_read(now, true, false));
+        assert_eq!(sync.receive(Some(&[0, 0x21])), None);
+        assert_eq!(sync.value, charging);
+        assert!(sync.begin_read(now + tick, true, false));
+        assert_eq!(sync.receive(Some(&[0, 0x21, 0])), None);
+        assert!(!sync.begin_read(now + tick * 2, true, false));
+        let idle_wired = sync.receive(Some(&[0, 0x61, 0])).unwrap();
+        assert_eq!(idle_wired.charging, Some(false));
+        assert_eq!(idle_wired.wired, Some(true));
+        let unplugged = sync.receive(Some(&[0, 0x41, 0])).unwrap();
+        assert_eq!(unplugged.charging, Some(false));
+        assert_eq!(unplugged.wired, Some(false));
+    }
 
     #[test]
     fn delegate_registers_without_starting_a_central() {

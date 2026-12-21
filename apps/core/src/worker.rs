@@ -38,6 +38,7 @@ impl Bridge {
                         s.devices.clear();
                     }
                     s.battery = None;
+                    s.power = None;
                     s.level = 0;
                     s.streaming = false;
                     s.mapping = "offline".into();
@@ -66,6 +67,7 @@ impl Bridge {
                 });
             }
             Event::Battery(value) => core.update(|s| s.battery = Some(value.min(100))),
+            Event::Power(power) => core.update(|s| s.power = power),
             Event::UpdateMapping => self.pending_mapping = true,
             Event::Control(data) => self.voice.control(&data, now),
             Event::Audio(data) => {

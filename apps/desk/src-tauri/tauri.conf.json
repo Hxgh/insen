@@ -13,8 +13,8 @@
     "windows": [{
       "label": "settings",
       "title": "应声",
-      "width": 740,
-      "height": 640,
+      "width": 800,
+      "height": 720,
       "minWidth": 550,
       "minHeight": 460,
       "resizable": true,
