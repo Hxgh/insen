@@ -7,6 +7,7 @@ fn main() -> Result<()> {
     let dir = default_dir();
     let endpoint = Endpoint::bind(&dir)?;
     let (core, receiver) = Core::new(dir, shell::select_device, shell::refresh)?;
+    core.set_settings_active_hook(shell::sync_settings);
     let ipc = core.clone();
     std::thread::Builder::new()
         .name("settings".into())

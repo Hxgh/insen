@@ -48,10 +48,13 @@ if [[ "$unsigned" -eq 1 ]]; then
   [[ "$notarize_flag" -eq 0 ]] || fail "--unsigned 与 --notarize 不能同时使用。"
   identity="-"
   installer_identity=""
-  name="Insen-$version-arm64-unsigned.dmg"
 else
   identity="${APP_SIGN_IDENTITY:--}"
   installer_identity="${INSTALLER_SIGN_IDENTITY:-}"
+fi
+if [[ "$identity" == "-" ]]; then
+  name="Insen-$version-arm64-unsigned.dmg"
+else
   name="Insen-$version-arm64.dmg"
 fi
 
@@ -97,6 +100,7 @@ cp apps/driver/Info.plist "$driver/Contents/"
 cp "${CARGO_TARGET_DIR:-target}/release/insen-core" "$app/Contents/MacOS/"
 cp "${CARGO_TARGET_DIR:-target}/release/libinsen_driver.dylib" "$driver/Contents/MacOS/Insen"
 cp "${CARGO_TARGET_DIR:-$desk/target}/release/insen-desk" "$helper/Contents/MacOS/"
+strip -x "$app/Contents/MacOS/insen-core" "$helper/Contents/MacOS/insen-desk"
 for bundle in "$helper" "$app"; do
   cp "$desk/icons/icon.icns" "$bundle/Contents/Resources/"
 done

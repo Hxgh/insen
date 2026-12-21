@@ -15,6 +15,8 @@ struct Bridge {
     id: Option<String>,
     voice: VoiceSession,
     output: Option<Output>,
+    pcm: Vec<f32>,
+    voice_mapped: bool,
     pending_mapping: bool,
     draining: Option<Instant>,
     empty_since: Option<Instant>,
@@ -22,9 +24,20 @@ struct Bridge {
 }
 
 impl Bridge {
+    fn release_voice_key(&mut self, mapping: &Controller) {
+        if self.voice_mapped {
+            self.voice_mapped = false;
+            mapping.voice(false);
+        }
+    }
+
     fn handle(&mut self, event: Event, core: &Core, mapping: &Controller, now: Instant) {
         match event {
-            Event::Devices(devices) => core.update(|s| s.devices = devices),
+            Event::Devices(devices) => core.update(|s| {
+                if s.devices != devices {
+                    s.devices = devices;
+                }
+            }),
             Event::State(connection) => {
                 if self.id.is_some() {
                     mapping.configure(None, Default::default());
@@ -71,13 +84,14 @@ impl Bridge {
             Event::UpdateMapping => self.pending_mapping = true,
             Event::Control(data) => self.voice.control(&data, now),
             Event::Audio(data) => {
-                let samples = self.voice.audio(&data, now, core.gain());
+                self.voice
+                    .audio_into(&data, now, core.gain(), &mut self.pcm);
                 self.sync(core, mapping, now);
-                if !samples.is_empty()
+                if !self.pcm.is_empty()
                     && let Some(out) = self.output.as_mut()
                 {
-                    let written = out.push(&samples);
-                    let peak = samples[..written]
+                    let written = out.push(&self.pcm);
+                    let peak = self.pcm[..written]
                         .iter()
                         .fold(0.0_f32, |p, x| p.max(x.abs()));
                     core.level((100.0 * peak.sqrt()).round() as u8);
@@ -95,12 +109,16 @@ impl Bridge {
             if self.check_at.is_none() {
                 // A second press can reuse the output while the last syllable drains.
                 if self.draining.take().is_some() {
-                    mapping.voice(false);
+                    self.release_voice_key(mapping);
                 }
                 self.empty_since = None;
-                mapping.voice(true);
                 if self.output.is_none() {
                     self.output = Output::open().ok();
+                }
+                // Only hold a custom voice shortcut when the virtual microphone actually opened.
+                if self.output.is_some() {
+                    self.voice_mapped = true;
+                    mapping.voice(true);
                 }
                 self.check_at = Some(now + Duration::from_millis(500));
                 core.update(|s| {
@@ -111,6 +129,7 @@ impl Bridge {
                 self.check_at = Some(now + Duration::from_millis(500));
                 if self.output.as_ref().is_some_and(|out| !out.healthy()) {
                     self.output = None;
+                    self.release_voice_key(mapping);
                     core.update(|s| {
                         s.streaming = false;
                         s.mic_available = false;
@@ -131,7 +150,7 @@ impl Bridge {
                 out.push(&[0.; 21]);
                 self.draining = Some(now);
             } else {
-                mapping.voice(false);
+                self.release_voice_key(mapping);
             }
         }
         if let (Some(start), Some(out)) = (self.draining, self.output.as_ref()) {
@@ -142,7 +161,8 @@ impl Bridge {
             {
                 self.output = None;
                 self.draining = None;
-                mapping.voice(false);
+                self.empty_since = None;
+                self.release_voice_key(mapping);
             }
         }
         if self.pending_mapping && self.draining.is_none() {

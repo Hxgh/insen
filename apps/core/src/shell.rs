@@ -81,6 +81,14 @@ pub fn select_device(id: Option<String>) {
     });
 }
 
+pub fn sync_settings() {
+    on_main(|shell| {
+        if let Some(controller) = shell.ivars().controller.get() {
+            controller.sync_settings();
+        }
+    });
+}
+
 pub fn refresh() {
     on_main(InsenDelegate::update);
 }
@@ -175,7 +183,7 @@ impl InsenDelegate {
     fn open_settings(&self) {
         let Some(url) = settings_url() else { return };
         if let Some(controller) = self.ivars().controller.get() {
-            controller.refresh_power();
+            controller.sync_settings();
         }
         let config = NSWorkspaceOpenConfiguration::configuration();
         config.setArguments(&NSArray::from_slice(&[ns_string!("--settings")]));

@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File},
-    io::{ErrorKind, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::Shutdown,
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
@@ -14,6 +14,9 @@ use std::{
 
 const SOCKET: &str = "core.sock";
 const TIMEOUT: Duration = Duration::from_secs(2);
+const STREAM_HEARTBEAT: Duration = Duration::from_millis(1200);
+const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_STREAM_LINE: usize = 16 * 1024;
 
 pub struct Endpoint {
     listener: UnixListener,
@@ -39,7 +42,18 @@ impl Endpoint {
 
     pub fn serve(self, core: Core) {
         for stream in self.listener.incoming().flatten() {
-            let _ = respond(stream, &core);
+            let Ok(command) = receive::<CoreCommand>(&stream) else {
+                continue;
+            };
+            #[cfg(target_os = "macos")]
+            if matches!(command, CoreCommand::Subscribe) {
+                let core = core.clone();
+                let _ = std::thread::Builder::new()
+                    .name("status-stream".into())
+                    .spawn(move || serve_subscription(stream, core));
+                continue;
+            }
+            let _ = respond_command(stream, command, &core);
         }
     }
 }
@@ -65,8 +79,13 @@ fn send(mut stream: &UnixStream, msg: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn respond(stream: UnixStream, core: &Core) -> Result<()> {
     let command = receive(&stream)?;
+    respond_command(stream, command, core)
+}
+
+fn respond_command(stream: UnixStream, command: CoreCommand, core: &Core) -> Result<()> {
     #[cfg(target_os = "macos")]
     let input = matches!(command, CoreCommand::UseAsInput);
     let result = core.execute(command).map_err(|_| {
@@ -77,6 +96,104 @@ fn respond(stream: UnixStream, core: &Core) -> Result<()> {
         "设置未保存"
     });
     send(&stream, &result)
+}
+
+#[cfg(target_os = "macos")]
+fn write_line(stream: &mut UnixStream, bytes: &[u8]) -> Result<()> {
+    stream.write_all(bytes)?;
+    stream.write_all(b"\n")?;
+    stream.flush()?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn serve_subscription(mut stream: UnixStream, core: Core) {
+    let Some(_guard) = core.begin_subscription() else {
+        return;
+    };
+    if stream.set_write_timeout(Some(TIMEOUT)).is_err() {
+        return;
+    }
+    let _ = core.probe_environment(false);
+    let mut last_probe = Instant::now();
+    let (mut seen, initial) = core.snapshot();
+    let Ok(payload) = serde_json::to_vec(&initial) else {
+        return;
+    };
+    if write_line(&mut stream, &payload).is_err() {
+        return;
+    }
+    while let Some((next_ver, mut status)) = core.wait_change(seen, STREAM_HEARTBEAT) {
+        let mut version = next_ver;
+        if last_probe.elapsed() >= Duration::from_secs(1) {
+            last_probe = Instant::now();
+            let _ = core.probe_environment(false);
+            let (probed_ver, probed_status) = core.snapshot();
+            version = probed_ver;
+            status = probed_status;
+        }
+        if version != seen {
+            seen = version;
+            let Ok(payload) = serde_json::to_vec(&status) else {
+                return;
+            };
+            if write_line(&mut stream, &payload).is_err() {
+                return;
+            }
+        } else if write_line(&mut stream, b"").is_err() {
+            return;
+        }
+    }
+}
+
+/// Long-lived NDJSON status push stream for the active settings window.
+/// Falls back cleanly with an error when talking to older cores.
+#[cfg(target_os = "macos")]
+pub fn subscribe(dir: &Path, mut on_status: impl FnMut(CoreStatus)) -> Result<(), String> {
+    let stream = match UnixStream::connect(dir.join(SOCKET)) {
+        Ok(stream) => stream,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
+            return Err("应声未运行".into());
+        }
+        Err(_) => return Err("无法连接应声".into()),
+    };
+    send(&stream, &CoreCommand::Subscribe).map_err(|_| "应声暂未响应".to_owned())?;
+    stream
+        .set_read_timeout(Some(STREAM_READ_TIMEOUT))
+        .map_err(|_| "无法连接应声".to_owned())?;
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::with_capacity(512);
+    let mut received_any = false;
+    loop {
+        line.clear();
+        let n = (&mut reader)
+            .take((MAX_STREAM_LINE + 1) as u64)
+            .read_until(b'\n', &mut line)
+            .map_err(|_| "应声暂未响应".to_owned())?;
+        if n == 0 {
+            return Err(if received_any {
+                "应声连接已断开".into()
+            } else {
+                "应声暂未支持状态推送".into()
+            });
+        }
+        if line.len() > MAX_STREAM_LINE {
+            return Err("应声版本不匹配".into());
+        }
+        let trimmed = line.trim_ascii();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let status: CoreStatus = serde_json::from_slice(trimmed).map_err(|_| {
+            if received_any {
+                "应声暂未响应".to_owned()
+            } else {
+                "应声版本不匹配".to_owned()
+            }
+        })?;
+        received_any = true;
+        on_status(status);
+    }
 }
 
 // Only a missing or stale socket means there is no listener. A slow or
@@ -207,6 +324,39 @@ mod tests {
             "应声版本不匹配"
         );
         worker.join().unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn subscription_streams_changes_and_clears_settings_active_on_drop() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = temp.path().to_owned();
+        let endpoint = Endpoint::bind(&dir).unwrap();
+        let (core, _rx) = Core::new(dir.clone(), |_| {}, || {}).unwrap();
+        let server_core = core.clone();
+        let server = std::thread::spawn(move || {
+            let stream = endpoint.listener.accept().unwrap().0;
+            let cmd: CoreCommand = receive(&stream).unwrap();
+            assert!(matches!(cmd, CoreCommand::Subscribe));
+            serve_subscription(stream, server_core);
+        });
+        let dir_for_client = dir.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let client = std::thread::spawn(move || {
+            let _ = subscribe(&dir_for_client, |status| {
+                let _ = tx.send(status);
+            });
+        });
+        let first = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(first.gain, 100);
+        assert!(core.settings_active());
+        core.update(|s| s.battery = Some(87));
+        let second = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(second.battery, Some(87));
+        core.shutdown();
+        server.join().unwrap();
+        client.join().unwrap();
+        assert!(!core.settings_active());
     }
 
     #[test]

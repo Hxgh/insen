@@ -65,12 +65,13 @@ pub fn start(events: Sender<Event>, core: Core) -> Controller {
 }
 
 impl Controller {
-    pub fn refresh_power(&self) {
+    pub fn sync_settings(&self) {
         let mut state = self.0.ivars().borrow_mut();
-        if state.phase == Phase::Ready
-            && let Some(remote) = state.remote.as_mut()
-        {
-            remote.read_power(true);
+        if state.phase == Phase::Ready {
+            if let Some(remote) = state.remote.as_mut() {
+                remote.read_power(true);
+            }
+            state.refresh_devices(&self.0);
         }
     }
 
@@ -330,8 +331,12 @@ impl Bridge {
             let battery = remote.battery;
             let power = remote.power.value;
             self.phase = Phase::Ready;
+            self.attempts = 0;
+            self.skipped = None;
             self.cancel_timer();
-            self.arm(delegate, REFRESH);
+            if self.core.settings_active() {
+                self.arm(delegate, REFRESH);
+            }
             self.emit(ready);
             if let Some(level) = battery {
                 self.emit(Event::Battery(level));
@@ -540,15 +545,20 @@ impl Bridge {
                 .collect(),
         ));
         if self.phase == Phase::Ready {
-            if let Some(remote) = self.remote.as_mut()
-                && remote.active_session.is_none()
-                && self.core.settings_active()
-            {
-                remote.refresh_battery(true);
-            }
             self.attempts = 0;
             self.skipped = None;
-            self.arm(delegate, REFRESH);
+            if self.core.settings_active() {
+                if let Some(remote) = self.remote.as_mut()
+                    && remote.active_session.is_none()
+                {
+                    remote.refresh_battery(true);
+                }
+                self.arm(delegate, REFRESH);
+            } else {
+                // Idle resident core: stay event-driven with zero periodic timers
+                // when the settings window is closed.
+                self.cancel_timer();
+            }
             return;
         }
         let target = self.target.take();

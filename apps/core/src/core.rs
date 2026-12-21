@@ -5,10 +5,13 @@ use crate::{
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use std::sync::{OnceLock, atomic::AtomicUsize};
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     time::Duration,
@@ -38,6 +41,7 @@ pub enum CoreCommand {
         permission: Option<KeyPermission>,
     },
     CheckPermissions,
+    Subscribe,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -47,7 +51,7 @@ pub enum KeyPermission {
     InputMonitoring,
 }
 
-#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoreStatus {
     pub connection: String,
@@ -104,12 +108,31 @@ impl CoreStatus {
 struct Shared {
     #[cfg(target_os = "macos")]
     last_probe: Mutex<Option<std::time::Instant>>,
+    #[cfg(target_os = "macos")]
+    last_level_notify: Mutex<Option<std::time::Instant>>,
+    #[cfg(target_os = "macos")]
+    subscribers: AtomicUsize,
+    #[cfg(target_os = "macos")]
+    on_settings_active: OnceLock<fn()>,
     dir: PathBuf,
     config: Mutex<Config>,
     status: Mutex<CoreStatus>,
+    version: Mutex<u64>,
+    changed: Condvar,
+    closing: AtomicBool,
     events: Sender<Event>,
     select_device: fn(Option<String>),
     refresh: fn(),
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) struct SubscriptionGuard(Core);
+
+#[cfg(target_os = "macos")]
+impl Drop for SubscriptionGuard {
+    fn drop(&mut self) {
+        self.0.0.subscribers.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 #[derive(Clone)]
@@ -136,15 +159,79 @@ impl Core {
             Self(Arc::new(Shared {
                 #[cfg(target_os = "macos")]
                 last_probe: Mutex::new(None),
+                #[cfg(target_os = "macos")]
+                last_level_notify: Mutex::new(None),
+                #[cfg(target_os = "macos")]
+                subscribers: AtomicUsize::new(0),
+                #[cfg(target_os = "macos")]
+                on_settings_active: OnceLock::new(),
                 dir,
                 config: Mutex::new(config),
                 status: Mutex::new(status),
+                version: Mutex::new(0),
+                changed: Condvar::new(),
+                closing: AtomicBool::new(false),
                 events,
                 select_device,
                 refresh,
             })),
             rx,
         ))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_settings_active_hook(&self, hook: fn()) {
+        let _ = self.0.on_settings_active.set(hook);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn notify_settings_active(&self) {
+        if let Some(hook) = self.0.on_settings_active.get() {
+            hook();
+        }
+    }
+
+    fn notify_change(&self) {
+        let mut version = self.0.version.lock().unwrap();
+        *version = version.wrapping_add(1);
+        self.0.changed.notify_all();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn snapshot(&self) -> (u64, CoreStatus) {
+        let version = *self.0.version.lock().unwrap();
+        (version, self.status())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn wait_change(&self, seen: u64, timeout: Duration) -> Option<(u64, CoreStatus)> {
+        let mut version = self.0.version.lock().unwrap();
+        if *version == seen && !self.0.closing.load(Ordering::Acquire) {
+            let (guard, _) = self.0.changed.wait_timeout(version, timeout).unwrap();
+            version = guard;
+        }
+        if self.0.closing.load(Ordering::Acquire) {
+            return None;
+        }
+        let next = *version;
+        drop(version);
+        Some((next, self.status()))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn begin_subscription(&self) -> Option<SubscriptionGuard> {
+        let was_active = self.settings_active();
+        let prev = self
+            .0
+            .subscribers
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < 4).then_some(n + 1)
+            })
+            .ok()?;
+        if prev == 0 && !was_active {
+            self.notify_settings_active();
+        }
+        Some(SubscriptionGuard(self.clone()))
     }
 
     pub fn events(&self) -> Sender<Event> {
@@ -161,11 +248,13 @@ impl Core {
 
     #[cfg(target_os = "macos")]
     pub(crate) fn settings_active(&self) -> bool {
-        self.0
-            .last_probe
-            .lock()
-            .unwrap()
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+        self.0.subscribers.load(Ordering::Acquire) > 0
+            || self
+                .0
+                .last_probe
+                .lock()
+                .unwrap()
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
     }
 
     #[cfg(any(target_os = "macos", test))]
@@ -175,22 +264,47 @@ impl Core {
 
     pub(crate) fn update(&self, change: impl FnOnce(&mut CoreStatus)) {
         let mut status = self.0.status.lock().unwrap();
-        let old = (
-            status.streaming,
-            status.mic_available,
-            status.connection.clone(),
-        );
+        let before = status.clone();
         change(&mut status);
-        if old.0 != status.streaming || old.1 != status.mic_available || old.2 != status.connection
-        {
-            drop(status);
+        if *status == before {
+            return;
+        }
+        let refresh_shell = before.streaming != status.streaming
+            || before.mic_available != status.mic_available
+            || before.connection != status.connection;
+        drop(status);
+        self.notify_change();
+        if refresh_shell {
             (self.0.refresh)();
         }
     }
 
     #[cfg(target_os = "macos")]
     pub(crate) fn level(&self, value: u8) {
-        self.0.status.lock().unwrap().level = value;
+        let changed = {
+            let mut status = self.0.status.lock().unwrap();
+            let diff = status.level != value;
+            status.level = value;
+            diff
+        };
+        if !changed {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let should_notify = {
+            let mut last = self.0.last_level_notify.lock().unwrap();
+            if value == 0
+                || last.is_none_or(|prev| now.duration_since(prev) >= Duration::from_millis(30))
+            {
+                *last = Some(now);
+                true
+            } else {
+                false
+            }
+        };
+        if should_notify {
+            self.notify_change();
+        }
     }
 
     fn configure(&self, edit: impl FnOnce(&mut Config)) -> Result<()> {
@@ -204,6 +318,9 @@ impl Core {
         status.saved = next.preferred_device_id.is_some();
         status.model.clone_from(&next.preferred_model);
         *current = next;
+        drop(status);
+        drop(current);
+        self.notify_change();
         Ok(())
     }
 
@@ -225,7 +342,10 @@ impl Core {
             matches!(command, CoreCommand::RetryMapping),
         );
         match command {
-            CoreCommand::Status | CoreCommand::RetryMapping | CoreCommand::CheckPermissions => {}
+            CoreCommand::Status
+            | CoreCommand::RetryMapping
+            | CoreCommand::CheckPermissions
+            | CoreCommand::Subscribe => {}
             CoreCommand::RefreshDevices => (self.0.select_device)(None),
             #[cfg(target_os = "macos")]
             CoreCommand::UseAsInput => crate::output::use_as_input().map_err(anyhow::Error::msg)?,
@@ -271,44 +391,57 @@ impl Core {
         let status = self.status();
         #[cfg(target_os = "macos")]
         {
+            let was_active = self.settings_active();
             let mut probe = self.0.last_probe.lock().unwrap();
             if polling && probe.is_some_and(|time| time.elapsed() < Duration::from_secs(1)) {
                 return Ok(status);
             }
             *probe = Some(std::time::Instant::now());
             drop(probe);
-            let monitor = crate::voicekey::input_allowed();
-            let can_post = crate::shortcut::allowed();
-            let bluetooth = crate::platform::macos::bluetooth_permission();
-            let remap = status.needs_remap(monitor, retry, can_post);
-            self.update(|s| {
-                s.input_monitoring = monitor;
-                s.accessibility = Some(can_post);
-                s.bluetooth_permission = bluetooth;
-                if remap && s.connection == "ready" {
-                    s.mapping = "pending".into();
-                }
-            });
-            if remap {
-                self.0.events.send(Event::UpdateMapping)?;
+            if !was_active {
+                self.notify_settings_active();
             }
-            if status.connection != "ready" || status.streaming {
-                return Ok(self.status());
-            }
-            let input = crate::output::default_input();
-            self.update(|s| {
-                if s.connection == "ready" && !s.streaming {
-                    s.default_input = input;
-                    s.mic_available = input.is_some();
-                }
-            });
+            self.probe_environment(retry)?;
             Ok(self.status())
         }
         #[cfg(not(target_os = "macos"))]
         Ok(status)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn probe_environment(&self, retry: bool) -> Result<()> {
+        let status = self.status();
+        let monitor = crate::voicekey::input_allowed();
+        let can_post = crate::shortcut::allowed();
+        let bluetooth = crate::platform::macos::bluetooth_permission();
+        let remap = status.needs_remap(monitor, retry, can_post);
+        self.update(|s| {
+            s.input_monitoring = monitor;
+            s.accessibility = Some(can_post);
+            s.bluetooth_permission = bluetooth;
+            if remap && s.connection == "ready" {
+                s.mapping = "pending".into();
+            }
+        });
+        if remap {
+            self.0.events.send(Event::UpdateMapping)?;
+        }
+        if status.connection != "ready" || status.streaming {
+            return Ok(());
+        }
+        let input = crate::output::default_input();
+        self.update(|s| {
+            if s.connection == "ready" && !s.streaming {
+                s.default_input = input;
+                s.mic_available = input.is_some();
+            }
+        });
+        Ok(())
+    }
+
     pub fn shutdown(&self) {
+        self.0.closing.store(true, Ordering::Release);
+        self.0.changed.notify_all();
         let (done, wait) = mpsc::channel();
         if self.0.events.send(Event::Shutdown(done)).is_ok() {
             let _ = wait.recv_timeout(Duration::from_secs(2));

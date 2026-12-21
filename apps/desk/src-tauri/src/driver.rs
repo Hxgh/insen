@@ -91,13 +91,9 @@ pub async fn install_driver() -> Result<State, String> {
             return Ok(state);
         }
         // Resolve from this helper, never from a path or command supplied by the WebView.
-        let exe = std::env::current_exe().map_err(|_| "无法定位应声")?;
-        let app = exe.ancestors().nth(6).ok_or("无法定位应声")?;
-        if !app.starts_with("/Applications") {
-            return Err("请先将应声拖入「应用程序」再打开".into());
-        }
+        let app = crate::launch::installed_app()?;
         let pkg = app.join("Contents/Resources/InsenDriver.pkg");
-        if !pkg.is_file() || pkg.is_symlink() || !verify(app, "io.insen.app") {
+        if !pkg.is_file() || pkg.is_symlink() || !verify(&app, "io.insen.app") {
             return Err("安装包校验失败，请重新下载应声".into());
         }
         // Wait for this Installer instance only. Its exit status cannot tell us

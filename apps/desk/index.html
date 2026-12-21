@@ -63,8 +63,22 @@
     <main>
       <div class="stage-area">
         <div id="stage" data-scene="idle">
+          <div id="shadow" aria-hidden="true"></div>
           <div id="waves" role="meter" aria-label="输入电平" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-            <svg viewBox="-200 -52 400 104" aria-hidden="true"><path id="wave"/><use href="#wave" transform="scale(-1 1)"/></svg>
+            <svg viewBox="-200 -52 400 104" aria-hidden="true">
+              <defs>
+                <linearGradient id="waveMaskGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                  <stop offset="0%" stop-color="white" stop-opacity="0.04"/>
+                  <stop offset="22%" stop-color="white" stop-opacity="1"/>
+                  <stop offset="78%" stop-color="white" stop-opacity="1"/>
+                  <stop offset="100%" stop-color="white" stop-opacity="0.04"/>
+                </linearGradient>
+                <mask id="waveFadeMask">
+                  <rect x="-200" y="-52" width="400" height="104" fill="url(#waveMaskGrad)"/>
+                </mask>
+              </defs>
+              <g mask="url(#waveFadeMask)"><path id="wave"/><use href="#wave" transform="scale(-1 1)"/></g>
+            </svg>
           </div>
           <div id="remote"></div>
           <div id="peek" aria-hidden="true" hidden></div>
@@ -266,7 +280,7 @@
               <div class="kit-row">
                 <div>
                   <div>当前版本</div>
-                  <p class="kit-value" id="panelUpdateSub">v0.3.3</p>
+                  <p class="kit-value" id="panelUpdateSub"></p>
                 </div>
                 <button id="panelCheckUpdate" type="button">检查更新</button>
               </div>

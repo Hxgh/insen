@@ -1,7 +1,10 @@
 //! Only a menu bar request should create the installed settings WebView.
 use crate::{driver, kit::lifecycle};
 use insen_core::{config::default_dir, ipc};
-use std::{path::Path, process::Command};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn parent_app(exe: &Path) -> Option<&Path> {
     let app = exe.ancestors().nth(6)?;
@@ -13,6 +16,13 @@ fn parent_app(exe: &Path) -> Option<&Path> {
         && exe.ends_with("Contents/Helpers/InsenSettings.app/Contents/MacOS/insen-desk")
         && lifecycle::is_valid_installed_exe(exe))
     .then_some(app)
+}
+
+pub(crate) fn installed_app() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|_| "无法定位应声")?;
+    parent_app(&exe)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "请先将应声拖入「应用程序」再打开".into())
 }
 
 fn ensure_core(app: &Path) -> Result<(), String> {
@@ -45,12 +55,9 @@ pub fn restore_background() -> bool {
 
 #[tauri::command]
 pub async fn start_core() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let exe = std::env::current_exe().map_err(|_| "无法定位应声")?;
-        ensure_core(parent_app(&exe).ok_or("请将应声拖入「应用程序」再打开")?)
-    })
-    .await
-    .map_err(|_| "无法启动应声")?
+    tauri::async_runtime::spawn_blocking(|| ensure_core(&installed_app()?))
+        .await
+        .map_err(|_| "无法启动应声")?
 }
 
 #[cfg(test)]
@@ -62,6 +69,10 @@ mod tests {
         let helper = "Contents/Helpers/InsenSettings.app/Contents/MacOS/insen-desk";
         let app = Path::new("/Applications/Insen.app");
         assert_eq!(parent_app(&app.join(helper)), Some(app));
+        if let Some(home) = std::env::var_os("HOME") {
+            let user_app = PathBuf::from(home).join("Applications/Insen.app");
+            assert_eq!(parent_app(&user_app.join(helper)), Some(user_app.as_path()));
+        }
         for dir in [
             "/Volumes/Insen/Insen.app",
             "/Applications/target/Insen.app",

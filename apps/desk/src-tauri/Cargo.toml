@@ -33,4 +33,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 custom-protocol = ["tauri/custom-protocol"]
 
 [profile.release]
+lto = "thin"
+codegen-units = 1
 strip = "none"

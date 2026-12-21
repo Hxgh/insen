@@ -2,6 +2,7 @@
 @import "../kit/layout.css";
 
 * { box-sizing: border-box; }
+body, button, input, select { color-scheme: inherit; }
 body {
   margin: 0;
   -webkit-font-smoothing: antialiased;
@@ -71,6 +72,33 @@ main {
 #stage[data-scene="idle"] { --body-width: calc(var(--remote-height) * .66); }
 #stage[data-scene="press"] { --body-width: calc(var(--remote-height) * .52); }
 #stage[data-scene="map"] { --body-width: calc(var(--remote-height) * .3); }
+#shadow {
+  grid-area: 1 / 2;
+  align-self: end;
+  justify-self: center;
+  width: min(76%, 160px);
+  height: 22px;
+  margin-bottom: -10px;
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at center,
+    light-dark(rgb(0 0 0 / .15), rgb(0 0 0 / .58)) 0%,
+    light-dark(rgb(0 0 0 / .05), rgb(0 0 0 / .22)) 52%,
+    transparent 74%
+  );
+  filter: blur(6px);
+  pointer-events: none;
+  opacity: var(--so, .72);
+  transform: translateX(var(--sx, 0px)) scale(var(--ssx, .9), var(--ssy, .85));
+  transition: opacity 280ms var(--kit-ease), translate 380ms var(--kit-ease), scale 280ms var(--kit-ease);
+}
+#stage[data-scene="left"] #shadow { translate: var(--shift) 0; opacity: .52; }
+#stage[data-scene="right"] #shadow { translate: calc(-1 * var(--shift)) 0; opacity: .52; }
+#stage:is([data-scene="voice"], [data-wired]) #shadow { opacity: 0; }
+#stage:is([data-device="absent"], [data-device="scanning"])[data-scene="idle"] #shadow {
+  opacity: .24;
+  scale: .82;
+}
 #remote {
   grid-area: 1 / 2;
   min-width: 0;
@@ -79,6 +107,12 @@ main {
 #stage:is([data-device="absent"], [data-device="scanning"])[data-scene="idle"] #remote:not(:hover, :focus-within) {
   transform: scale(.84);
   opacity: .38;
+}
+#stage[data-device="scanning"][data-scene="idle"] #remote:not(:hover, :focus-within) {
+  animation: scanning-breathe 2.4s ease-in-out infinite;
+}
+@keyframes scanning-breathe {
+  50% { opacity: .56; }
 }
 #stage[data-scene="left"] #remote { transform: translateX(var(--shift)); }
 #stage[data-scene="right"] #remote { transform: translateX(calc(-1 * var(--shift))); }
@@ -91,38 +125,51 @@ main {
   transform: translate(-50%, -42%);
   pointer-events: none;
   opacity: 0;
-  transition: opacity 180ms ease;
+  transition: opacity 200ms var(--kit-ease);
 }
 #waves svg {
   width: 100%;
   height: auto;
   stroke: var(--kit-text);
-  stroke-width: 2.4;
+  stroke-width: 2.3;
+  stroke-linecap: round;
 }
-#stage[data-scene="voice"] #waves { opacity: .78; transition-delay: 160ms; }
+#stage[data-scene="voice"] #waves { opacity: .82; transition-delay: 120ms; }
 #stage[data-wired] #waves svg { transform: scale(-1, .78); }
 #stage[data-wired] #waves use { display: none; }
 #peek {
   position: absolute;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 14px;
-  width: calc(50% - var(--body-width) / 2 - 8px);
+  gap: 10px;
+  max-width: calc(50% - var(--body-width) / 2 - 12px);
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--kit-border);
+  background: color-mix(in srgb, var(--kit-card) 88%, transparent);
+  box-shadow: 0 4px 16px light-dark(rgb(0 0 0 / .06), rgb(0 0 0 / .36));
   color: var(--kit-muted);
   transform: translateY(-50%);
   pointer-events: none;
-  animation: glimpse var(--motion);
+  transition: top 180ms var(--kit-ease), opacity 160ms var(--kit-ease);
+  animation: glimpse 200ms var(--kit-ease);
 }
-#peek.left { flex-direction: row-reverse; left: 0; }
-#peek.right { right: 0; }
+#peek.left { flex-direction: row-reverse; left: auto; right: calc(50% + var(--body-width) / 2 + 12px); }
+#peek.right { right: auto; left: calc(50% + var(--body-width) / 2 + 12px); }
 #stage:has(.rotating) #peek { visibility: hidden; }
-#stage[data-scene="press"] #peek .symbol { width: 34px; height: 34px; }
-#stage[data-scene="press"] #peek kbd { font-size: 18px; line-height: 32px; min-width: 32px; }
+#stage[data-scene="press"] #peek {
+  padding: 8px 13px;
+  border-color: var(--kit-edge);
+  background: var(--kit-card);
+  box-shadow: 0 8px 24px light-dark(rgb(0 0 0 / .09), rgb(0 0 0 / .46));
+}
+#stage[data-scene="press"] #peek .symbol { width: 30px; height: 30px; }
+#stage[data-scene="press"] #peek kbd { font-size: 17px; line-height: 30px; min-width: 30px; }
 #peek .action-value { flex-wrap: wrap; overflow: visible; }
 #peek .symbol { flex: none; }
 @keyframes glimpse {
-  from { opacity: 0; transform: translateY(-50%) scale(.9); }
+  from { opacity: 0; transform: translateY(-50%) scale(.93); }
 }
 #leftKeys { grid-area: 1 / 1; }
 #rightKeys { grid-area: 1 / 3; }
@@ -133,14 +180,15 @@ main {
   align-items: center;
   flex: 1;
   min-height: 28px;
-  animation: unfold 320ms var(--kit-ease) both;
+  animation: unfold 340ms var(--kit-ease) both;
 }
 #leftKeys { --travel: 16px; }
 #rightKeys { --travel: -16px; }
-.key-map > div:nth-child(2), .key-map > div:nth-last-child(2) { animation-delay: 35ms; }
-.key-map > div:first-child, .key-map > div:last-child { animation-delay: 70ms; }
+.key-map > div:nth-child(3), .key-map > div:nth-last-child(3) { animation-delay: 24ms; }
+.key-map > div:nth-child(2), .key-map > div:nth-last-child(2) { animation-delay: 48ms; }
+.key-map > div:first-child, .key-map > div:last-child { animation-delay: 72ms; }
 @keyframes unfold {
-  from { opacity: 0; translate: var(--travel) 0; }
+  from { opacity: 0; translate: var(--travel) 0; scale: .97; }
 }
 /* Two pad positions on the right share the height of three on the left. */
 #rightKeys > div:is(:nth-child(2), :nth-child(3)) { flex-grow: 1.5; }
@@ -154,10 +202,11 @@ main {
   height: min(100%, 48px);
   padding: 0 12px;
   min-width: 0;
+  border-radius: 9px;
   color: var(--kit-muted);
-  transition: opacity var(--motion), color var(--motion);
+  transition: opacity var(--motion), color var(--motion), background-color var(--motion), transform 140ms var(--kit-ease);
 }
-#stage.inspecting .key-map button:not(.active, .down) { opacity: .38; }
+#stage.inspecting .key-map button:not(.active, .down) { opacity: .36; }
 #leftKeys > div > button { grid-template-columns: minmax(0, 1fr) 24px; }
 #leftKeys .action-value { grid-area: 1 / 1; }
 .symbol { width: 23px; height: 23px; flex: none; stroke-width: 1.7; color: var(--kit-text); }
@@ -165,21 +214,29 @@ main {
 .action-value svg { width: 21px; height: 21px; stroke-width: 1.45; }
 .action-value .lock { width: 14px; height: 14px; flex: none; margin-left: 3px; }
 .action-value kbd {
-  padding-inline: 5px;
+  padding-inline: 6px;
   min-width: 27px;
-  font: 500 15px/24px -apple-system, system-ui, sans-serif;
+  font: 500 14.5px/24px -apple-system, system-ui, sans-serif;
   text-align: center;
-  border-radius: 5px;
+  border-radius: 6px;
   color: var(--kit-text);
   background: var(--kit-soft);
+  border: 1px solid color-mix(in srgb, var(--kit-edge) 72%, transparent);
+  box-shadow: 0 1px 0 var(--kit-edge);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: background-color var(--kit-dur);
+  transition: background-color var(--kit-dur), border-color var(--kit-dur), transform 120ms var(--kit-ease);
 }
-.key-map .symbol { transition: transform var(--motion); }
-.key-map > div > button:is(.active, .down) { color: var(--kit-text); }
-.key-map button:is(.active, .down, :active) .action-value kbd { background: var(--kit-edge); }
+.key-map .symbol { transition: transform 160ms cubic-bezier(0.34, 1.42, 0.64, 1); }
+.key-map > div > button:is(.active, .down) {
+  color: var(--kit-text);
+  background: color-mix(in srgb, var(--kit-soft) 68%, transparent);
+}
+.key-map button:is(.active, .down, :active) .action-value kbd {
+  background: var(--kit-elevated);
+  border-color: var(--kit-edge);
+}
 .key-map button:is(.down, :active) .symbol { transform: scale(.86); transition-duration: 45ms; }
 #editor {
   --travel: -12px;
@@ -191,11 +248,15 @@ main {
   min-width: 0;
   max-height: 90%;
   overflow-y: auto;
-  padding: 12px 14px;
+  padding: 13px 15px;
   border: 1px solid var(--kit-edge);
-  border-radius: 12px;
+  border-radius: 13px;
   background: var(--kit-card);
-  animation: reveal 280ms var(--kit-ease);
+  box-shadow:
+    0 14px 34px light-dark(rgb(0 0 0 / .09), rgb(0 0 0 / .52)),
+    0 2px 6px light-dark(rgb(0 0 0 / .05), rgb(0 0 0 / .28)),
+    inset 0 1px 0 light-dark(rgb(255 255 255 / .7), rgb(255 255 255 / .05));
+  animation: reveal 260ms var(--kit-ease);
 }
 #stage[data-scene="left"] #editor { left: auto; right: 50%; --travel: 12px; }
 #editor .line { min-height: 30px; gap: 4px; }
@@ -221,21 +282,34 @@ main {
   color: var(--kit-muted);
   font-size: 13px;
   border-radius: 5px;
-  transition: color var(--kit-dur), background-color var(--kit-dur);
+  transition: color var(--kit-dur), background-color var(--kit-dur), box-shadow var(--kit-dur);
 }
 #mode input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; }
-#mode label:has(:checked) { color: var(--kit-text); background: light-dark(var(--kit-card), var(--kit-edge)); }
+#mode label:has(:checked) {
+  color: var(--kit-text);
+  background: light-dark(var(--kit-card), var(--kit-edge));
+  box-shadow: 0 1px 2px light-dark(rgb(0 0 0 / .08), rgb(0 0 0 / .35));
+}
 #mode label:has(:enabled):hover { color: var(--kit-text); }
 #recorder {
   margin-top: 10px;
   gap: 3px;
-  border-radius: 8px;
+  border-radius: 9px;
   border: 1px solid var(--kit-edge);
+  background: var(--kit-subtle);
   font-size: 14px;
   min-width: 0;
-  transition: border-color var(--kit-dur);
+  transition: border-color var(--kit-dur), box-shadow var(--kit-dur), background-color var(--kit-dur);
 }
-#recorder.recording { border-color: var(--kit-text); }
+#recorder.recording {
+  border-color: var(--kit-text);
+  background: var(--kit-card);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--kit-text) 12%, transparent);
+  animation: record-pulse 1.8s ease-in-out infinite;
+}
+@keyframes record-pulse {
+  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--kit-text) 6%, transparent); }
+}
 .recording #capture:focus { outline: none; }
 #fn { padding: 6px; white-space: nowrap; }
 #capture, #chord {
@@ -252,10 +326,11 @@ main {
 #capture kbd {
   border: 1px solid var(--kit-edge);
   background: var(--kit-bg);
-  border-radius: 5px;
-  font: 500 14px/22px -apple-system, system-ui, sans-serif;
+  box-shadow: 0 1px 0 var(--kit-edge);
+  border-radius: 6px;
+  font: 500 13.5px/22px -apple-system, system-ui, sans-serif;
   min-width: 26px;
-  padding: 0 5px;
+  padding: 0 6px;
   white-space: nowrap;
 }
 .editor-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; }
@@ -264,7 +339,7 @@ main {
 #mappingNotice { line-height: 18px; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
 #mappingNotice .link { margin-top: 0; color: var(--kit-text); }
 @keyframes reveal {
-  from { translate: var(--travel) 0; opacity: 0; }
+  from { translate: var(--travel) 0; opacity: 0; scale: .97; }
 }
 main h2 { margin: 0; font-weight: 600; font-size: var(--fs-lg); }
 :where(main) svg {
@@ -276,7 +351,7 @@ main h2 { margin: 0; font-weight: 600; font-size: var(--fs-lg); }
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-:where(main) button, :where(main) input { margin: 0; font: inherit; color: inherit; }
+main button, main input { margin: 0; font: inherit; color: inherit; }
 :where(main) button {
   border: 0;
   background: transparent;
@@ -351,6 +426,15 @@ main .link:not(:disabled):hover, #voiceHelp:hover, #reset:hover { color: var(--k
   min-width: 200px;
   max-width: 280px;
   transform-origin: bottom left;
+  box-shadow:
+    0 12px 32px light-dark(rgb(0 0 0 / .11), rgb(0 0 0 / .56)),
+    0 2px 6px light-dark(rgb(0 0 0 / .05), rgb(0 0 0 / .30));
+}
+#actions:not([hidden]) {
+  animation: menu-pop 180ms var(--kit-ease);
+}
+@keyframes menu-pop {
+  from { opacity: 0; transform: translateY(4px) scale(.97); }
 }
 #actions button {
   overflow: hidden;
@@ -371,8 +455,21 @@ main .link:not(:disabled):hover, #voiceHelp:hover, #reset:hover { color: var(--k
 .gain { display: flex; align-items: center; gap: 10px; color: var(--kit-muted); }
 .audio { display: flex; justify-content: flex-end; min-width: 0; }
 #state { color: var(--kit-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#state.live { display: flex; align-items: center; gap: 6px; color: var(--kit-text); font-weight: 500; }
-#state.live::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+#state.live { display: flex; align-items: center; gap: 7px; color: var(--kit-text); font-weight: 500; }
+#state.live::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 42%, transparent);
+  animation: live-pulse 1.6s ease-out infinite;
+}
+@keyframes live-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 45%, transparent); }
+  75% { box-shadow: 0 0 0 6px transparent; }
+  100% { box-shadow: 0 0 0 6px transparent; }
+}
 #state.warn { color: var(--kit-warn); }
 #state:not(:empty) ~ *, #detail:not([hidden]) ~ :is(#driver, #blocked), #driver:not([hidden]) ~ #blocked { display: none; }
 #blocked { color: var(--kit-muted); gap: 6px; }
@@ -418,9 +515,29 @@ main .link:not(:disabled):hover, #voiceHelp:hover, #reset:hover { color: var(--k
   width: 12px;
   border-radius: 50%;
   background: var(--kit-text);
-  transition: transform var(--kit-dur) var(--kit-ease);
+  box-shadow: 0 1px 3px light-dark(rgb(0 0 0 / .24), rgb(0 0 0 / .6));
+  transition: transform 150ms cubic-bezier(0.34, 1.42, 0.64, 1);
 }
-#gain:enabled:active::-webkit-slider-thumb { transform: scale(1.18); }
+#gain:enabled:hover::-webkit-slider-thumb { transform: scale(1.1); }
+#gain:enabled:active::-webkit-slider-thumb { transform: scale(1.22); }
+
+.kit-dialog[open] {
+  box-shadow:
+    0 22px 60px light-dark(rgb(0 0 0 / .16), rgb(0 0 0 / .64)),
+    0 4px 14px light-dark(rgb(0 0 0 / .08), rgb(0 0 0 / .36));
+  animation: dialog-in 200ms var(--kit-ease);
+}
+.kit-dialog::backdrop {
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  animation: backdrop-in 180ms ease;
+}
+@keyframes dialog-in {
+  from { opacity: 0; transform: translateY(6px) scale(.985); }
+}
+@keyframes backdrop-in {
+  from { opacity: 0; }
+}
 
 @media (max-width: 820px) {
   #stage { width: calc(100% - 32px); --gutter: 14px; }

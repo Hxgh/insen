@@ -1,3 +1,4 @@
+import pkg from "../package.json";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -124,6 +125,7 @@ let notice = "";
 let clearNotice: number;
 let toastTimer = 0;
 let previousView = "";
+let streamActive = false;
 
 function showToast(message: string) {
   if (!panel.open) {
@@ -144,7 +146,7 @@ function openExternal(url: string) {
 
 const updatesCtrl = setupUpdates({
   offline: windows,
-  currentVersion: "0.3.3",
+  currentVersion: pkg.version,
   onToast: showToast,
   openExternal,
 });
@@ -228,6 +230,34 @@ void invoke<DeskSnapshot>("get_desk_state")
 const stopSizeListen = listen<WindowSizeSnapshot>("window-size-changed", ({ payload }) => {
   if (payload) applyWindowSize(payload);
 });
+
+const stopStatusListen = windows ? null : listen<Status>("core-status", ({ payload }) => {
+  if (!payload) return;
+  streamActive = true;
+  window.clearTimeout(timer);
+  render(payload);
+});
+
+const stopStreamStateListen = windows ? null : listen<{ active: boolean; error?: string | null }>(
+  "core-stream-state",
+  ({ payload }) => {
+    if (!payload) return;
+    streamActive = payload.active;
+    if (payload.active) {
+      window.clearTimeout(timer);
+      return;
+    }
+    if (payload.error && payload.error !== "应声暂未支持状态推送") {
+      failure = payload.error === "应声未运行" || payload.error === "应声版本不匹配"
+        ? payload.error : "应声暂未响应";
+      render();
+    }
+    if (!document.hidden) {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(request, 250);
+    }
+  },
+);
 
 function setGain(value: number) {
   gain.valueAsNumber = value;
@@ -383,7 +413,7 @@ async function request(command: Command = { type: "status" }, silent = false) {
     }
     if (command.type !== "status" && !silent) showToast(String(error));
   } finally {
-    if (!windows && current === revision && !document.hidden) {
+    if (!windows && !streamActive && current === revision && !document.hidden) {
       timer = window.setTimeout(request, status?.streaming || status?.pressed?.length ? 60 :
         status?.connection === "ready" && document.hasFocus() ? 125 : status ? 420 : 1500);
     }
@@ -489,7 +519,7 @@ document.addEventListener("keydown", (event) => {
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) window.clearTimeout(timer);
-  else void request();
+  else if (!streamActive) void request();
 });
 window.addEventListener("pagehide", () => {
   remoteView.dispose();
@@ -497,6 +527,14 @@ window.addEventListener("pagehide", () => {
   stopSections();
   updatesCtrl.dispose();
   void stopSizeListen.then(unlisten => unlisten()).catch(() => {});
+  void stopStatusListen?.then(unlisten => unlisten()).catch(() => {});
+  void stopStreamStateListen?.then(unlisten => unlisten()).catch(() => {});
 }, { once: true });
 
-void request();
+if (windows) {
+  void request();
+} else {
+  void Promise.all([stopStatusListen, stopStreamStateListen])
+    .then(() => invoke("start_status_stream"))
+    .catch(() => void request());
+}

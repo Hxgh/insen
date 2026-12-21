@@ -173,17 +173,24 @@ pub struct FrameAccumulator {
 }
 
 impl FrameAccumulator {
-    pub fn append(&mut self, data: &[u8], frame_size: usize) -> Vec<Vec<u8>> {
+    pub fn append_with(&mut self, data: &[u8], frame_size: usize, mut on_frame: impl FnMut(&[u8])) {
         if frame_size == 0 {
-            return Vec::new();
+            return;
         }
         self.pending.extend_from_slice(data);
         let complete = self.pending.len() / frame_size * frame_size;
-        let frames = self.pending[..complete]
-            .chunks_exact(frame_size)
-            .map(<[u8]>::to_vec)
-            .collect();
+        if complete == 0 {
+            return;
+        }
+        for frame in self.pending[..complete].chunks_exact(frame_size) {
+            on_frame(frame);
+        }
         self.pending.drain(..complete);
+    }
+
+    pub fn append(&mut self, data: &[u8], frame_size: usize) -> Vec<Vec<u8>> {
+        let mut frames = Vec::new();
+        self.append_with(data, frame_size, |frame| frames.push(frame.to_vec()));
         frames
     }
     pub fn pending_len(&self) -> usize {

@@ -68,24 +68,29 @@ impl VoiceSession {
         }
     }
 
-    pub fn audio(&mut self, packet: &[u8], now: Instant, gain: u16) -> Vec<f32> {
+    pub fn audio_into(&mut self, packet: &[u8], now: Instant, gain: u16, out: &mut Vec<f32>) {
+        out.clear();
         let Some(size) = self.frame_size else {
-            return Vec::new();
+            return;
         };
         if packet.is_empty()
             || self
                 .stopped
                 .is_some_and(|end| now.duration_since(end) < LATE_PACKET)
         {
-            return Vec::new();
+            return;
         }
         // Some firmware delivers the first audio notification before START.
         self.last_packet = Some(now);
         self.stopped = None;
+        self.frames.append_with(packet, size, |frame| {
+            self.decoder.decode(frame, gain, out);
+        });
+    }
+
+    pub fn audio(&mut self, packet: &[u8], now: Instant, gain: u16) -> Vec<f32> {
         let mut output = Vec::new();
-        for frame in self.frames.append(packet, size) {
-            self.decoder.decode(&frame, gain, &mut output);
-        }
+        self.audio_into(packet, now, gain, &mut output);
         output
     }
 }

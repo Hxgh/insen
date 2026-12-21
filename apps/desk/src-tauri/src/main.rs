@@ -28,6 +28,7 @@ use std::{
         Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, WindowEvent};
 
@@ -136,6 +137,8 @@ struct WindowGeometry {
     min_size: (u32, u32),
     max_size: (u32, u32),
     ready: AtomicBool,
+    dirty: AtomicBool,
+    save_deadline: Mutex<Option<Instant>>,
     bounds: Mutex<WindowBounds>,
 }
 
@@ -167,6 +170,8 @@ impl WindowGeometry {
             min_size,
             max_size,
             ready: AtomicBool::new(false),
+            dirty: AtomicBool::new(false),
+            save_deadline: Mutex::new(None),
             bounds: Mutex::new(initial),
         }
     }
@@ -216,7 +221,53 @@ impl WindowGeometry {
         }
     }
 
-    fn record_size(&self, width: u32, height: u32, maximized: bool) {
+    fn schedule_save(&self, app: &tauri::AppHandle) {
+        self.dirty.store(true, Ordering::Release);
+        let next_deadline = Instant::now() + Duration::from_millis(300);
+        let should_spawn = {
+            let mut deadline = self.save_deadline.lock().unwrap_or_else(|e| e.into_inner());
+            let idle = deadline.is_none();
+            *deadline = Some(next_deadline);
+            idle
+        };
+        if !should_spawn {
+            return;
+        }
+        let app_handle = app.clone();
+        let _ = std::thread::Builder::new()
+            .name("window-bounds-save".into())
+            .spawn(move || {
+                loop {
+                    let Some(geometry) = app_handle.try_state::<WindowGeometry>() else {
+                        return;
+                    };
+                    let remaining = {
+                        let mut deadline = geometry
+                            .save_deadline
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        match *deadline {
+                            Some(at) => match at.checked_duration_since(Instant::now()) {
+                                Some(wait) if !wait.is_zero() => Some(wait),
+                                _ => {
+                                    *deadline = None;
+                                    None
+                                }
+                            },
+                            None => return,
+                        }
+                    };
+                    if let Some(wait) = remaining {
+                        std::thread::sleep(wait);
+                    } else {
+                        geometry.save_if_dirty();
+                        return;
+                    }
+                }
+            });
+    }
+
+    fn record_size(&self, app: &tauri::AppHandle, width: u32, height: u32, maximized: bool) {
         if let Ok(mut guard) = self.bounds.lock() {
             guard.maximized = Some(maximized);
             if !maximized && kit::window::is_valid_size(width, height, self.min_size, self.max_size)
@@ -225,22 +276,22 @@ impl WindowGeometry {
                 guard.height = height;
             }
         }
-        self.save();
+        self.schedule_save(app);
     }
 
-    fn record_maximized(&self, maximized: bool) {
+    fn record_maximized(&self, app: &tauri::AppHandle, maximized: bool) {
         if let Ok(mut guard) = self.bounds.lock() {
             guard.maximized = Some(maximized);
         }
-        self.save();
+        self.schedule_save(app);
     }
 
-    fn record_position(&self, x: i32, y: i32) {
+    fn record_position(&self, app: &tauri::AppHandle, x: i32, y: i32) {
         if let Ok(mut guard) = self.bounds.lock() {
             guard.x = Some(x);
             guard.y = Some(y);
         }
-        self.save();
+        self.schedule_save(app);
     }
 
     fn reset_centered_bounds(&self, window: &tauri::WebviewWindow) -> kit::window::Rect {
@@ -258,7 +309,7 @@ impl WindowGeometry {
             });
         let centered = kit::window::center_in_work(self.default_size, work);
         self.set_bounds(centered, false);
-        self.save();
+        self.save_now();
         centered
     }
 
@@ -272,9 +323,17 @@ impl WindowGeometry {
         };
     }
 
-    fn save(&self) {
+    fn save_now(&self) {
+        self.dirty.store(false, Ordering::Release);
         let snapshot = *self.bounds.lock().unwrap_or_else(|e| e.into_inner());
         save_json(&self.bounds_path, &snapshot);
+    }
+
+    fn save_if_dirty(&self) {
+        if self.dirty.swap(false, Ordering::AcqRel) {
+            let snapshot = *self.bounds.lock().unwrap_or_else(|e| e.into_inner());
+            save_json(&self.bounds_path, &snapshot);
+        }
     }
 }
 
@@ -450,6 +509,66 @@ fn open_url(url: String) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
+#[derive(Clone, Serialize)]
+struct StreamStateEvent {
+    active: bool,
+    error: Option<String>,
+}
+
+#[cfg(target_os = "macos")]
+static STREAM_STARTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn start_status_stream(app: tauri::AppHandle) {
+    if STREAM_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("core-status-stream".into())
+        .spawn(move || {
+            let dir = default_dir();
+            let mut backoff_ms = 300u64;
+            loop {
+                let mut delivered = false;
+                let res = ipc::subscribe(&dir, |status| {
+                    if !delivered {
+                        delivered = true;
+                        let _ = app.emit(
+                            "core-stream-state",
+                            StreamStateEvent {
+                                active: true,
+                                error: None,
+                            },
+                        );
+                    }
+                    let _ = app.emit("core-status", &status);
+                });
+                if let Err(err) = res {
+                    let _ = app.emit(
+                        "core-stream-state",
+                        StreamStateEvent {
+                            active: false,
+                            error: Some(err.clone()),
+                        },
+                    );
+                    if err == "应声暂未支持状态推送" {
+                        // Older resident core without Subscribe support: let the
+                        // frontend fall back to polling cleanly.
+                        break;
+                    }
+                }
+                backoff_ms = if delivered {
+                    300
+                } else {
+                    (backoff_ms * 2).min(1500)
+                };
+                std::thread::sleep(Duration::from_millis(backoff_ms));
+            }
+        });
+}
+
+#[cfg(target_os = "macos")]
 #[tauri::command]
 async fn request(command: CoreCommand) -> Result<CoreStatus, String> {
     tauri::async_runtime::spawn_blocking(move || ipc::request(&default_dir(), command))
@@ -591,6 +710,7 @@ fn main() {
             .manage(update::Updater::default())
             .invoke_handler(tauri::generate_handler![
                 request,
+                start_status_stream,
                 launch::start_core,
                 get_desk_state,
                 set_header,
@@ -634,11 +754,16 @@ fn main() {
                         return;
                     }
                     if window.is_maximized().unwrap_or(false) {
-                        geometry.record_maximized(true);
+                        geometry.record_maximized(window.app_handle(), true);
                     } else {
                         let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
                         let logical = size.to_logical::<u32>(scale);
-                        geometry.record_size(logical.width, logical.height, false);
+                        geometry.record_size(
+                            window.app_handle(),
+                            logical.width,
+                            logical.height,
+                            false,
+                        );
                     }
                     let work = window
                         .current_monitor()
@@ -660,7 +785,7 @@ fn main() {
                 {
                     let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
                     let logical = pos.to_logical::<i32>(scale);
-                    geometry.record_position(logical.x, logical.y);
+                    geometry.record_position(window.app_handle(), logical.x, logical.y);
                 }
             }
             WindowEvent::Focused(_) => {
@@ -671,7 +796,7 @@ fn main() {
             }
             WindowEvent::CloseRequested { .. } => {
                 if let Some(geometry) = window.try_state::<WindowGeometry>() {
-                    geometry.save();
+                    geometry.save_if_dirty();
                 }
             }
             WindowEvent::Destroyed => {
