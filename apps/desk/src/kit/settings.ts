@@ -5,9 +5,10 @@ export type HeaderStyle = "standard" | "compact";
 export type CloseBehavior = "tray" | "quit";
 
 export function preferences<T extends Record<string, unknown>>(saved: T, languages: readonly string[]) {
-  const { theme, language } = saved;
+  const source: Record<string, unknown> = saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+  const { theme, language } = source;
   return {
-    ...(saved as Omit<T, "theme" | "language">),
+    ...(source as Omit<T, "theme" | "language">),
     theme: theme === "light" || theme === "dark" ? theme : defaults.theme,
     language: typeof language === "string" && languages.includes(language) ? language : defaults.language,
   };
@@ -22,6 +23,19 @@ export function applyTheme(mode: ThemeMode) {
   const root = document.documentElement;
   root.dataset.theme = mode;
   root.classList.toggle("dark", resolveTheme(mode) === "dark");
+}
+
+/** Subscribe to operating-system theme changes without forcing a global listener. */
+export function watchSystemTheme(onChange: (mode: "light" | "dark") => void): () => void {
+  if (typeof matchMedia !== "function") return () => {};
+  const media = matchMedia("(prefers-color-scheme: dark)");
+  const listener = (event: MediaQueryListEvent) => onChange(event.matches ? "dark" : "light");
+  if (typeof media.addEventListener === "function" && typeof media.removeEventListener === "function") {
+    media.addEventListener("change", listener);
+    return () => media.removeEventListener("change", listener);
+  }
+  media.addListener?.(listener);
+  return () => media.removeListener?.(listener);
 }
 
 export function resolveHeaderStyle(mode: string | null | undefined): HeaderStyle {

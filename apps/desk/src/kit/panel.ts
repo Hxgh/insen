@@ -31,25 +31,33 @@ export function isWindowsPlatform(): boolean {
 
 // The scroll container owns all sections, independent of the native toolbar.
 export function sections(panel: HTMLElement) {
-  const pane = panel.querySelector<HTMLElement>(".kit-scroll")!;
+  const pane = panel.querySelector<HTMLElement>(".kit-scroll");
+  if (!pane) return () => {};
   const links = Array.from(panel.querySelectorAll<HTMLButtonElement>("[data-section]"));
-  const blocks = links.map(link => panel.querySelector<HTMLElement>("#" + link.dataset.section)!);
+  const entries = links.flatMap((link, index) => {
+    const id = link.dataset.section;
+    const block = id && pane.querySelector<HTMLElement>("#" + CSS.escape(id));
+    return block ? [{ link, block, index }] : [];
+  });
+  if (!entries.length) return () => {};
   const update = () => {
     const top = pane.getBoundingClientRect().top + 28;
-    let active = 0;
-    if (pane.clientHeight && pane.scrollTop > 0) blocks.forEach((block, i) => { if (block.getBoundingClientRect().top <= top) active = i; });
-    if (pane.scrollTop > 0 && pane.scrollHeight - pane.clientHeight - pane.scrollTop < 2) active = links.length - 1;
-    links[active]?.parentElement?.style.setProperty("--active", String(active));
-    links.forEach((link, i) => link.setAttribute("aria-current", String(i === active)));
+    let active = entries[0];
+    if (pane.scrollTop > 0 && pane.scrollHeight - pane.clientHeight - pane.scrollTop < 2) {
+      active = entries[entries.length - 1];
+    } else if (pane.clientHeight && pane.scrollTop > 0) {
+      for (const entry of entries) if (entry.block.getBoundingClientRect().top <= top) active = entry;
+    }
+    if (!active) return;
+    active.link.parentElement?.style.setProperty("--active", String(active.index));
+    links.forEach(link => link.setAttribute("aria-current", String(link === active.link)));
     if (matchMedia("(max-width: 767px)").matches) {
-      links[active]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      active.link.scrollIntoView({ block: "nearest", inline: "center" });
     }
   };
   const events = new AbortController();
   const options = { signal: events.signal };
-  links.forEach((link, i) => link.addEventListener("click", () => {
-    const block = blocks[i];
-    if (!block) return;
+  entries.forEach(({ link, block }) => link.addEventListener("click", () => {
     pane.scrollTo({
       top: pane.scrollTop + block.getBoundingClientRect().top - pane.getBoundingClientRect().top - 20,
       behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
@@ -58,7 +66,7 @@ export function sections(panel: HTMLElement) {
   pane.addEventListener("scroll", update, options);
   const observer = new ResizeObserver(update);
   observer.observe(pane);
-  blocks.forEach(block => observer.observe(block));
+  entries.forEach(({ block }) => observer.observe(block));
   update();
   return () => { events.abort(); observer.disconnect(); };
 }
