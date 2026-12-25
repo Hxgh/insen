@@ -78,7 +78,10 @@ for (const path of uniquePaths) {
   const stat = lstatSync(location, { throwIfNoEntry: false });
   if (!stat) continue;
 
-  if (stat.isSymbolicLink() && allowedSymlinks.get(path) === readlinkSync(location)) {
+  if (
+    stat.isSymbolicLink() &&
+    allowedSymlinks.get(path) === readlinkSync(location).replaceAll("\\", "/").replace(/\/+$/, "")
+  ) {
     continue;
   }
 
