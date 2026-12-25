@@ -1587,7 +1587,7 @@ dependencies = [
 
 [[package]]
 name = "insen-core"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "block2",
@@ -1603,7 +1603,7 @@ dependencies = [
 
 [[package]]
 name = "insen-desk"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "block2",
  "insen-core",
