@@ -8,6 +8,8 @@ mod launch;
 mod kit {
     pub mod lifecycle;
     pub mod macos;
+    #[cfg(target_os = "macos")]
+    pub mod update_verify;
     pub mod updater;
     pub mod window;
     pub mod windows;

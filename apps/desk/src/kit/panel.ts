@@ -526,6 +526,33 @@ export function formatShortDate(iso: string | null | undefined): string {
   return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10);
 }
 
+export function formatVersionTransition(
+  current: string | null | undefined,
+  next: string | null | undefined,
+): string {
+  const clean = (v: string | null | undefined) => (v ?? "").trim().replace(/^[vV]/, "");
+  const cur = clean(current);
+  const nxt = clean(next);
+  if (cur && nxt && cur !== nxt) return `v${cur} → v${nxt}`;
+  if (nxt) return `v${nxt}`;
+  if (cur) return `v${cur}`;
+  return "";
+}
+
+export function bindDialogBackdropClose(
+  dialog: HTMLDialogElement,
+  canClose: () => boolean = () => true,
+): () => void {
+  const ac = new AbortController();
+  dialog.addEventListener("cancel", event => {
+    if (!canClose()) event.preventDefault();
+  }, { signal: ac.signal });
+  dialog.addEventListener("click", event => {
+    if (event.target === dialog && canClose()) dialog.close();
+  }, { signal: ac.signal });
+  return () => ac.abort();
+}
+
 export function renderReleaseNotes(container: HTMLElement, raw: string | null | undefined, emptyText: string) {
   container.replaceChildren();
   const clean = (raw ?? "").trim();

@@ -521,24 +521,6 @@ main .link:not(:disabled):hover, #voiceHelp:hover, #reset:hover { color: var(--k
 #gain:enabled:hover::-webkit-slider-thumb { transform: scale(1.1); }
 #gain:enabled:active::-webkit-slider-thumb { transform: scale(1.22); }
 
-.kit-dialog[open] {
-  box-shadow:
-    0 22px 60px light-dark(rgb(0 0 0 / .16), rgb(0 0 0 / .64)),
-    0 4px 14px light-dark(rgb(0 0 0 / .08), rgb(0 0 0 / .36));
-  animation: dialog-in 200ms var(--kit-ease);
-}
-.kit-dialog::backdrop {
-  backdrop-filter: blur(2px);
-  -webkit-backdrop-filter: blur(2px);
-  animation: backdrop-in 180ms ease;
-}
-@keyframes dialog-in {
-  from { opacity: 0; transform: translateY(6px) scale(.985); }
-}
-@keyframes backdrop-in {
-  from { opacity: 0; }
-}
-
 @media (max-width: 820px) {
   #stage { width: calc(100% - 32px); --gutter: 14px; }
   #editor { padding: 9px; }

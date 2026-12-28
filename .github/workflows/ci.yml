@@ -22,12 +22,12 @@ jobs:
       NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
     steps:
       - name: Check out source
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           package-manager-cache: false
@@ -46,6 +46,33 @@ jobs:
           trap 'rm -rf "$archive_dir"' EXIT
           git archive HEAD | tar -x -C "$archive_dir"
           node scripts/check-public.mjs --tree "$archive_dir"
+
+      - name: Check out pinned Tauri Kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: Hxgh/tauri-kit
+          ref: 82b5a4bfa43be79dbcf8797b85fbd19f2bf57b8f
+          path: target/tauri-kit
+          persist-credentials: false
+
+      - name: Validate release.config.json, kit modules and Windows icon
+        run: |
+          set -euo pipefail
+          kit=target/tauri-kit/.agents/skills/tauri-kit
+          node "$kit/scripts/sync.mjs" check "$PWD/apps/desk/src-tauri/src/kit" --tracked --require-current
+          node "$kit/scripts/sync.mjs" check "$PWD/apps/desk/src/kit" --tracked --require-current
+          node "$kit/scripts/check-icon.mjs" apps/desk/src-tauri/icons/icon.ico
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { readVersionFromSource } from "./target/tauri-kit/.agents/skills/tauri-kit/assets/release-meta.mjs";
+            import { validateConfig } from "./target/tauri-kit/.agents/skills/tauri-kit/assets/release-pack.mjs";
+            import { parseMinisignPubkey } from "./target/tauri-kit/.agents/skills/tauri-kit/assets/release-verify.mjs";
+            const cfg = JSON.parse(readFileSync("release.config.json", "utf8"));
+            const versions = new Set(cfg.versionFiles.map(spec => readVersionFromSource(".", spec)));
+            if (versions.size !== 1 || cfg.minisign !== "required") throw Error("Invalid versions or signing policy");
+            validateConfig(cfg, [...versions][0]);
+            parseMinisignPubkey(readFileSync(cfg.pubkeyPath, "utf8"));
+          '
 
       - name: Install Rust
         run: rustup toolchain install 1.90.0 --profile minimal --component clippy,rustfmt --target aarch64-apple-darwin && rustup default 1.90.0
@@ -75,12 +102,12 @@ jobs:
       NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
     steps:
       - name: Check out source
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           package-manager-cache: false

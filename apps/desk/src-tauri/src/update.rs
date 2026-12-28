@@ -1,11 +1,11 @@
 //! Settings-only updater. Never accept download paths or URLs from the WebView.
-use crate::kit::updater;
+use crate::kit::{update_verify, updater};
+use minisign_verify::PublicKey;
 use reqwest::{
     Client, StatusCode,
     header::{CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, LOCATION, RANGE},
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -14,7 +14,7 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     sync::{Mutex, watch},
 };
 
@@ -111,6 +111,7 @@ struct ManifestJson {
 #[derive(Deserialize)]
 struct ManifestPlatform {
     url: String,
+    signature: Option<String>,
     #[serde(default)]
     sha256: Option<String>,
     #[serde(default)]
@@ -159,6 +160,7 @@ pub struct Update {
     release_url: String,
     size: Option<u64>,
     hash: String,
+    signature: String,
     url: String,
 }
 
@@ -167,23 +169,58 @@ impl Update {
         &self.asset_name
     }
 
-    fn verified(&self, size: u64, digest: Sha256) -> bool {
-        size > 0
-            && size <= LIMIT
-            && self.size.is_none_or(|expected| size == expected)
-            && format!("{:x}", digest.finalize()) == self.hash
+    fn verify_file(&self, path: &Path, key: &PublicKey) -> Option<u64> {
+        let meta = path.symlink_metadata().ok()?;
+        if !meta.is_file() || meta.len() > LIMIT {
+            return None;
+        }
+        update_verify::verify_file_sync(
+            path,
+            update_verify::VerifySpec {
+                expected_sha256: &self.hash,
+                expected_size: self.size,
+                pubkey: Some(key),
+                signature: Some(&self.signature),
+                expected_version: &self.version,
+                expected_asset_name: self.name(),
+            },
+        )
+        .ok()
+        .filter(|&size| size <= LIMIT)
     }
+}
+
+fn update_key() -> &'static PublicKey {
+    static KEY: OnceLock<PublicKey> = OnceLock::new();
+    KEY.get_or_init(|| {
+        update_verify::decode_minisign_pubkey(include_str!("../update.key.pub"))
+            .expect("valid embedded update public key")
+    })
+}
+
+fn checked_signature(
+    key: &PublicKey,
+    raw: Option<&str>,
+    version: &str,
+    name: &str,
+) -> Result<String> {
+    let raw = raw.ok_or("缺少安装包签名")?;
+    if raw.len() > update_verify::MAX_SIGNATURE_BYTES {
+        return Err("安装包签名过大");
+    }
+    update_verify::verify_signature_metadata(Some(key), Some(raw), version, name)
+        .map_err(|_| "安装包签名无效")?;
+    Ok(raw.trim().to_owned())
 }
 
 enum ParsedManifest {
     UpToDate,
     Candidate {
-        update: Update,
+        update: Box<Update>,
         ver: [u64; 3],
         tag: String,
         needs_checksum_fallback: bool,
     },
-    Legacy(Release),
 }
 
 struct ApiCandidate {
@@ -319,18 +356,9 @@ fn parse_manifest_bytes(
     bytes: &[u8],
     current: [u64; 3],
     prefer_signed: Option<bool>,
+    key: &PublicKey,
 ) -> Result<ParsedManifest> {
-    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| "发行信息无效")?;
-    let has_platforms = value
-        .get("platforms")
-        .and_then(|v| v.as_object())
-        .is_some_and(|m| !m.is_empty());
-    if !has_platforms {
-        let legacy: Release = serde_json::from_value(value).map_err(|_| "发行信息无效")?;
-        return Ok(ParsedManifest::Legacy(legacy));
-    }
-
-    let manifest: ManifestJson = serde_json::from_value(value).map_err(|_| "发行信息无效")?;
+    let manifest: ManifestJson = serde_json::from_slice(bytes).map_err(|_| "发行信息无效")?;
     let Some((ver, pre)) = updater::parse_semver(&manifest.version) else {
         return Err("版本格式错误");
     };
@@ -357,6 +385,7 @@ fn parse_manifest_bytes(
         })
         .ok_or("缺少适用的安装包")?;
 
+    let signature = checked_signature(key, entry.signature.as_deref(), &version, &asset_name)?;
     let (hash, needs_checksum_fallback) = match entry
         .sha256
         .as_deref()
@@ -375,7 +404,7 @@ fn parse_manifest_bytes(
         .unwrap_or_else(|| format!("https://github.com/{REPO}/releases/tag/{tag}"));
 
     Ok(ParsedManifest::Candidate {
-        update: Update {
+        update: Box::new(Update {
             version,
             asset_name,
             notes: updater::clean_release_notes(manifest.notes.as_deref().unwrap_or("")),
@@ -383,8 +412,9 @@ fn parse_manifest_bytes(
             release_url,
             size: entry.size.filter(|&size| size > 0),
             hash,
+            signature,
             url: entry.url.clone(),
-        },
+        }),
         ver,
         tag,
         needs_checksum_fallback,
@@ -481,6 +511,7 @@ fn parse_api_release(
             release_url,
             size: (chosen.size > 0).then_some(chosen.size),
             hash,
+            signature: String::new(),
             url,
         },
         ver,
@@ -814,8 +845,9 @@ pub async fn check_update(
     let (is_signed, _) = current_bundle_signature();
     let prefer_signed = Some(is_signed);
 
-    let resolved = match resolve_manifest(&client, MANIFEST, prefer_signed).await {
-        Ok(result) => Ok(result),
+    // Only fall back when the manifest is unavailable, never on invalid metadata.
+    let resolved = match fetch_manifest(&client, MANIFEST).await {
+        Ok(data) => resolve_manifest(&client, &data, prefer_signed).await,
         Err(_) => match resolve_api(&client, RELEASE, prefer_signed).await {
             Ok(result) => Ok(result),
             Err(api_err) => resolve_html(&client, HTML_LATEST, prefer_signed)
@@ -907,11 +939,7 @@ async fn finish_check_error(
     next
 }
 
-async fn resolve_manifest(
-    client: &Client,
-    source: &str,
-    prefer_signed: Option<bool>,
-) -> Result<Option<Update>> {
+async fn fetch_manifest(client: &Client, source: &str) -> Result<Vec<u8>> {
     let (response, _) = get_allowed(
         client,
         source,
@@ -925,13 +953,17 @@ async fn resolve_manifest(
     if response.status() != StatusCode::OK {
         return Err("暂时无法检查更新");
     }
-    let data = read_limited_bytes(response, MAX_METADATA_BYTES).await?;
+    read_limited_bytes(response, MAX_METADATA_BYTES).await
+}
+
+async fn resolve_manifest(
+    client: &Client,
+    data: &[u8],
+    prefer_signed: Option<bool>,
+) -> Result<Option<Update>> {
     let current = current_triplet();
-    match parse_manifest_bytes(&data, current, prefer_signed)? {
+    match parse_manifest_bytes(data, current, prefer_signed, update_key())? {
         ParsedManifest::UpToDate => Ok(None),
-        ParsedManifest::Legacy(release) => {
-            finalize_api_candidate(client, release, current, prefer_signed).await
-        }
         ParsedManifest::Candidate {
             mut update,
             ver,
@@ -946,7 +978,7 @@ async fn resolve_manifest(
             if let Some(merged) = fetch_multi_version_notes(client, RELEASE, current, ver).await {
                 update.notes = merged;
             }
-            Ok(Some(update))
+            Ok(Some(*update))
         }
     }
 }
@@ -974,6 +1006,17 @@ async fn resolve_api(
     finalize_api_candidate(client, release, current_triplet(), prefer_signed).await
 }
 
+async fn fetch_signature(client: &Client, version: &str, name: &str) -> Result<String> {
+    let url = format!("https://github.com/{REPO}/releases/download/v{version}/{name}.sig");
+    let (resp, _) = get_allowed(client, &url, &[], Duration::from_secs(15)).await?;
+    if resp.status() != StatusCode::OK {
+        return Err("缺少安装包签名");
+    }
+    let bytes = read_limited_bytes(resp, update_verify::MAX_SIGNATURE_BYTES).await?;
+    let raw = std::str::from_utf8(&bytes).map_err(|_| "安装包签名无效")?;
+    checked_signature(update_key(), Some(raw), version, name)
+}
+
 async fn finalize_api_candidate(
     client: &Client,
     release: Release,
@@ -983,6 +1026,8 @@ async fn finalize_api_candidate(
     let Some(mut candidate) = parse_api_release(release, current, prefer_signed)? else {
         return Ok(None);
     };
+    candidate.update.signature =
+        fetch_signature(client, &candidate.update.version, candidate.update.name()).await?;
     if !candidate.checksum_urls.is_empty() {
         candidate.update.hash =
             fetch_checksum_from_urls(client, &candidate.checksum_urls, candidate.update.name())
@@ -1098,6 +1143,7 @@ async fn resolve_html(
         return Err("发行地址不受支持");
     }
 
+    let signature = fetch_signature(client, &version, &chosen_name).await?;
     let checksum_urls = checksum_urls_from_links(&links, &chosen_name);
     if checksum_urls.is_empty() {
         return Err("缺少安装包校验值");
@@ -1117,6 +1163,7 @@ async fn resolve_html(
         release_url,
         size: None,
         hash,
+        signature,
         url: dmg_url,
     }))
 }
@@ -1247,22 +1294,12 @@ fn cache_dir(app: &AppHandle) -> Option<PathBuf> {
 }
 
 async fn verify_cached_file(path: &Path, update: &Update) -> Option<u64> {
-    let mut file = tokio::fs::File::open(path).await.ok()?;
-    let mut hash = Sha256::new();
-    let mut size = 0u64;
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        size = size.saturating_add(n as u64);
-        if size > LIMIT {
-            return None;
-        }
-        hash.update(&buf[..n]);
-    }
-    update.verified(size, hash).then_some(size)
+    let path = path.to_owned();
+    let update = update.clone();
+    tauri::async_runtime::spawn_blocking(move || update.verify_file(&path, update_key()))
+        .await
+        .ok()
+        .flatten()
 }
 
 fn part_paths(dir: &Path, name: &str) -> (PathBuf, PathBuf, PathBuf) {
@@ -1681,7 +1718,7 @@ pub async fn open_update(
 ) -> std::result::Result<UpdateState, String> {
     let _op = state.op_lock.lock().await;
     let (path, update, size) = {
-        let guard = state.inner.lock().await;
+        let mut guard = state.inner.lock().await;
         match &guard.state {
             UpdateState::Ready { .. }
             | UpdateState::Error {
@@ -1690,71 +1727,43 @@ pub async fn open_update(
             } => {}
             _ => return Err("请先下载更新".to_owned()),
         }
-        guard
+        let cached = guard
             .cached
             .clone()
-            .ok_or_else(|| "请先下载更新".to_owned())?
+            .ok_or_else(|| "请先下载更新".to_owned())?;
+        guard.state_rev = guard.state_rev.wrapping_add(1);
+        guard.state = UpdateState::Installing {
+            version: cached.1.version.clone(),
+        };
+        emit_state(&app, &guard.state);
+        cached
     };
 
-    let verify_path = path.clone();
-    let verify_update = update.clone();
-    let verified = tauri::async_runtime::spawn_blocking(move || {
-        let mut file = std::fs::File::open(&verify_path).map_err(|_| "安装包已移除")?;
-        let mut hash = Sha256::new();
-        let file_size = std::io::copy(&mut file, &mut hash).map_err(|_| "无法读取安装包")?;
-        if !verify_update.verified(file_size, hash) {
-            return Err("安装包校验失败");
-        }
-        Ok(file_size)
-    })
-    .await
-    .map_err(|_| "无法打开安装包")?;
-
-    let actual_size = match verified {
-        Ok(sz) => sz,
-        Err(msg) => {
-            let _ = tokio::fs::remove_file(&path).await;
-            let err = UpdateState::Error {
-                stage: ErrorStage::Download,
-                message: msg.to_owned(),
-                version: Some(update.version.clone()),
-                downloaded: Some(0),
-                total: update.size,
-                asset_name: Some(update.name().to_owned()),
-            };
-            let mut guard = state.inner.lock().await;
-            guard.cached = None;
-            guard.state_rev = guard.state_rev.wrapping_add(1);
-            guard.state = err.clone();
-            emit_state(&app, &err);
-            return Err(msg.to_owned());
-        }
-    };
-
-    let (_, expected_team) = current_bundle_signature();
-    if let Some(team) = expected_team {
+    let verification = if verify_cached_file(&path, &update).await != Some(size) {
+        Err("安装包校验失败，请重新下载")
+    } else if let (_, Some(team)) = current_bundle_signature() {
         let sig_path = path.clone();
-        let sig_res =
-            tauri::async_runtime::spawn_blocking(move || verify_dmg_signature(&sig_path, &team))
-                .await
-                .map_err(|_| "安装包签名校验失败")?;
-        if let Err(msg) = sig_res {
-            let _ = tokio::fs::remove_file(&path).await;
-            let err = UpdateState::Error {
-                stage: ErrorStage::Install,
-                message: msg.to_owned(),
-                version: Some(update.version.clone()),
-                downloaded: None,
-                total: None,
-                asset_name: Some(update.name().to_owned()),
-            };
-            let mut guard = state.inner.lock().await;
-            guard.cached = None;
-            guard.state_rev = guard.state_rev.wrapping_add(1);
-            guard.state = err.clone();
-            emit_state(&app, &err);
-            return Err(msg.to_owned());
-        }
+        tauri::async_runtime::spawn_blocking(move || verify_dmg_signature(&sig_path, &team))
+            .await
+            .unwrap_or(Err("安装包签名校验失败"))
+    } else {
+        Ok(())
+    };
+    if let Err(msg) = verification {
+        let _ = tokio::fs::remove_file(&path).await;
+        let mut guard = state.inner.lock().await;
+        guard.cached = None;
+        guard.state_rev = guard.state_rev.wrapping_add(1);
+        guard.state = UpdateState::Error {
+            stage: ErrorStage::Download,
+            message: msg.to_owned(),
+            version: Some(update.version.clone()),
+            downloaded: Some(0),
+            total: update.size,
+            asset_name: Some(update.name().to_owned()),
+        };
+        emit_state(&app, &guard.state);
+        return Err(msg.to_owned());
     }
 
     let open_path = path.clone();
@@ -1784,19 +1793,24 @@ pub async fn open_update(
         return Err(msg.to_owned());
     }
 
-    let ready = ready_state(&update, actual_size.max(size));
+    // Opening the disk image does not replace the running app.
+    let ready = ready_state(&update, size);
     let mut guard = state.inner.lock().await;
-    if !matches!(guard.state, UpdateState::Ready { .. }) {
-        guard.state_rev = guard.state_rev.wrapping_add(1);
-        guard.state = ready.clone();
-        emit_state(&app, &ready);
-    }
+    guard.state_rev = guard.state_rev.wrapping_add(1);
+    guard.state = ready.clone();
+    emit_state(&app, &ready);
     Ok(ready)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
+
+    // Disposable test key; both fixtures sign the three bytes b"dmg".
+    const TEST_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IFRlc3Qga2V5ClJXVHdUa0dLSVJYRFgrQ1V0UXluWkVKMEU5S09JZ2FQa1VOdWMvVnJlZ2JFYTM2SVpTNjRXL3FnCg==";
+    const SIGNED: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IFRlc3Qgc2lnbmF0dXJlClJVVHdUa0dLSVJYRFh6WWRMV2dNS2FBM0ZxM3U1L2hsZEoxOEJaYnI3a3pkbzZZWjBCKzJRYVNkNHBiTVV5T29NaXo0cjlhcW15dHZObFkzeXVTMm51YzJvU2RQMGFKamZnWT0KdHJ1c3RlZCBjb21tZW50OiB0aW1lc3RhbXA6MQlmaWxlOkluc2VuLTk5LjEuMC1hcm02NC5kbWcJdmVyc2lvbjo5OS4xLjAKMWh4U1kvODJwcmh6RUJmbVZ0cE42VDVKUUpTK1FwYW9hVXdlZEF0bTB2RGg0bGxheGkramF1V0ZIS2hTMGtqSTBHZG5qMUF0OWttSGVybVk4OW1sQ1E9PQo=";
+    const ADHOC: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IFRlc3Qgc2lnbmF0dXJlClJVVHdUa0dLSVJYRFh6WWRMV2dNS2FBM0ZxM3U1L2hsZEoxOEJaYnI3a3pkbzZZWjBCKzJRYVNkNHBiTVV5T29NaXo0cjlhcW15dHZObFkzeXVTMm51YzJvU2RQMGFKamZnWT0KdHJ1c3RlZCBjb21tZW50OiB0aW1lc3RhbXA6MQlmaWxlOkluc2VuLTk5LjEuMC1hcm02NC11bnNpZ25lZC5kbWcJdmVyc2lvbjo5OS4xLjAKOUxCUThtaVBkdzErbDl6NGhBSCtVOHlJZUYxd0JiaGp3bmNrbFJObUNTY1E2alVtM3AwT1hKTXZrTkVIa01oVzcwbHZqd3R5bExnSzMrMklYeFMrQ3c9PQo=";
 
     fn sha256_hex(bytes: &[u8]) -> String {
         format!("{:x}", Sha256::digest(bytes))
@@ -1840,130 +1854,118 @@ mod tests {
             .unwrap();
         assert_eq!(cand.update.notes, "## 修复");
         assert_eq!(cand.update.name(), "Insen-99.1.0-arm64.dmg");
-        assert!(cand.update.verified(3, Sha256::new_with_prefix(b"abc")));
-        assert!(!cand.update.verified(3, Sha256::new_with_prefix(b"abd")));
+        assert_eq!(cand.update.hash, sha256_hex(b"abc"));
+        assert!(cand.update.signature.is_empty());
     }
 
     #[test]
-    fn manifest_platforms_enforce_signing_and_preserve_asset_name() {
-        let hex = sha256_hex(b"dmg");
-        let unsigned_only = format!(
-            r####"{{
-                "version": "99.1.0",
-                "tag": "v99.1.0",
-                "pub_date": "2026-12-17T08:00:00Z",
-                "notes": "### 更新\n- 修复问题",
-                "url": "https://github.com/Hxgh/insen/releases/tag/v99.1.0",
-                "platforms": {{
-                    "darwin-aarch64-unsigned-dmg": {{
-                        "url": "https://github.com/Hxgh/insen/releases/download/v99.1.0/Insen-99.1.0-arm64-unsigned.dmg",
-                        "sha256": "{hex}",
-                        "size": 123
-                    }}
-                }}
-            }}"####
-        );
-        assert!(parse_manifest_bytes(unsigned_only.as_bytes(), [0, 3, 3], Some(true)).is_err());
-        let parsed =
-            parse_manifest_bytes(unsigned_only.as_bytes(), [0, 3, 3], Some(false)).unwrap();
-        match parsed {
-            ParsedManifest::Candidate {
-                update,
-                tag,
-                needs_checksum_fallback,
-                ..
-            } => {
-                assert_eq!(tag, "v99.1.0");
-                assert!(!needs_checksum_fallback);
-                assert_eq!(update.name(), "Insen-99.1.0-arm64-unsigned.dmg");
-                assert_eq!(update.size, Some(123));
-                assert_eq!(update.hash, hex);
-            }
-            _ => panic!("expected candidate"),
-        }
-
-        let both = format!(
-            r#"{{
-                "version": "99.1.0",
-                "platforms": {{
-                    "darwin-aarch64-unsigned-dmg": {{
-                        "url": "https://github.com/Hxgh/insen/releases/download/v99.1.0/Insen-99.1.0-arm64-unsigned.dmg",
-                        "sha256": "{hex}",
-                        "size": 10
-                    }},
-                    "darwin-aarch64-dmg": {{
-                        "url": "https://github.com/Hxgh/insen/releases/download/v99.1.0/Insen-99.1.0-arm64.dmg",
-                        "size": 20
-                    }}
-                }}
-            }}"#
-        );
-        match parse_manifest_bytes(both.as_bytes(), [0, 3, 3], Some(true)).unwrap() {
-            ParsedManifest::Candidate {
-                update,
-                needs_checksum_fallback,
-                ..
-            } => {
-                assert_eq!(update.name(), "Insen-99.1.0-arm64.dmg");
-                assert!(needs_checksum_fallback);
-            }
-            _ => panic!("expected signed candidate"),
-        }
-
-        let forged_signed_key = format!(
-            r#"{{
-                "version": "99.1.0",
-                "platforms": {{
-                    "darwin-aarch64-dmg": {{
-                        "url": "https://github.com/Hxgh/insen/releases/download/v99.1.0/Insen-99.1.0-arm64-unsigned.dmg",
-                        "sha256": "{hex}"
-                    }}
-                }}
-            }}"#
-        );
-        assert!(parse_manifest_bytes(forged_signed_key.as_bytes(), [0, 3, 3], Some(true)).is_err());
-
-        let up_to_date = r#"{
-            "version": "0.3.3",
+    fn manifest_requires_bound_signatures_for_both_apple_flavors() {
+        let key = update_verify::decode_minisign_pubkey(TEST_KEY).unwrap();
+        let parse = |data: &serde_json::Value, signed| {
+            parse_manifest_bytes(
+                &serde_json::to_vec(data).unwrap(),
+                [0, 3, 3],
+                Some(signed),
+                &key,
+            )
+        };
+        let mut manifest = serde_json::json!({
+            "version": "99.1.0",
             "platforms": {
-                "darwin-aarch64-dmg": {
-                    "url": "https://github.com/Hxgh/insen/releases/download/v0.3.3/Insen-0.3.3-arm64.dmg"
+                "darwin-aarch64-unsigned-dmg": {
+                    "url": "https://github.com/Hxgh/insen/releases/download/v99.1.0/Insen-99.1.0-arm64-unsigned.dmg",
+                    "sha256": sha256_hex(b"dmg"), "size": 3, "signature": ADHOC
                 }
             }
-        }"#;
+        });
+        assert!(parse(&manifest, true).is_err());
+        let ParsedManifest::Candidate {
+            update,
+            tag,
+            needs_checksum_fallback,
+            ..
+        } = parse(&manifest, false).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(tag, "v99.1.0");
+        assert!(!needs_checksum_fallback);
+        assert_eq!(update.name(), "Insen-99.1.0-arm64-unsigned.dmg");
+        assert_eq!(update.size, Some(3));
+        assert_eq!(update.hash, sha256_hex(b"dmg"));
+        assert_eq!(update.signature, ADHOC);
+        assert!(
+            checked_signature(update_key(), Some(ADHOC), &update.version, update.name()).is_err()
+        );
+
+        manifest["platforms"]["darwin-aarch64-dmg"] = serde_json::json!({
+            "url": "https://github.com/Hxgh/insen/releases/download/v99.1.0/Insen-99.1.0-arm64.dmg"
+        });
+        assert!(parse(&manifest, true).is_err());
+        for invalid in [
+            "",
+            "!",
+            ADHOC,
+            &"a".repeat(update_verify::MAX_SIGNATURE_BYTES + 1),
+        ] {
+            manifest["platforms"]["darwin-aarch64-dmg"]["signature"] = invalid.into();
+            assert!(parse(&manifest, true).is_err());
+        }
+        manifest["platforms"]["darwin-aarch64-dmg"]["signature"] = SIGNED.into();
+        let ParsedManifest::Candidate {
+            update,
+            needs_checksum_fallback,
+            ..
+        } = parse(&manifest, true).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(update.name(), "Insen-99.1.0-arm64.dmg");
+        assert!(needs_checksum_fallback);
+        assert!(checked_signature(&key, Some(SIGNED), "99.1.1", update.name()).is_err());
+        manifest["platforms"]["darwin-aarch64-dmg"]["url"] =
+            manifest["platforms"]["darwin-aarch64-unsigned-dmg"]["url"].clone();
+        assert!(parse(&manifest, true).is_err());
+        manifest["version"] = "0.3.3".into();
         assert!(matches!(
-            parse_manifest_bytes(up_to_date.as_bytes(), [0, 3, 3], Some(true)).unwrap(),
-            ParsedManifest::UpToDate
+            parse(&manifest, true),
+            Ok(ParsedManifest::UpToDate)
         ));
+        assert!(
+            parse_manifest_bytes(
+                br#"{"tag_name":"v99.1.0","assets":[]}"#,
+                [0, 3, 3],
+                Some(true),
+                &key
+            )
+            .is_err()
+        );
     }
 
     #[test]
-    fn manifest_falls_back_to_legacy_release_shape() {
-        let hex = sha256_hex(b"legacy");
-        let legacy = format!(
-            r#"{{
-                "tag_name": "v99.1.0",
-                "draft": false,
-                "prerelease": false,
-                "body": "- legacy note",
-                "assets": [{{
-                    "name": "Insen-99.1.0-arm64.dmg",
-                    "size": 6,
-                    "digest": "sha256:{hex}"
-                }}]
-            }}"#
-        );
-        match parse_manifest_bytes(legacy.as_bytes(), [0, 3, 3], Some(true)).unwrap() {
-            ParsedManifest::Legacy(rel) => {
-                let cand = parse_api_release(rel, [0, 3, 3], Some(true))
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(cand.update.version, "99.1.0");
-                assert_eq!(cand.update.name(), "Insen-99.1.0-arm64.dmg");
-                assert_eq!(cand.update.hash, hex);
-            }
-            _ => panic!("expected legacy manifest"),
-        }
+    fn cached_dmg_requires_signature_even_when_hash_matches() {
+        let key = update_verify::decode_minisign_pubkey(TEST_KEY).unwrap();
+        let mut update = parse_api_release(release("v99.1.0"), [0, 3, 3], Some(true))
+            .unwrap()
+            .unwrap()
+            .update;
+        let path = std::env::temp_dir().join(format!("insen-{}.dmg.part", std::process::id()));
+        std::fs::write(&path, b"dmg").unwrap();
+        update.hash = sha256_hex(b"dmg");
+        assert_eq!(update.verify_file(&path, &key), None);
+        update.signature = SIGNED.into();
+        assert_eq!(update.verify_file(&path, &key), Some(3));
+        assert_eq!(update.verify_file(&path, update_key()), None);
+        update.version = "99.1.1".into();
+        assert_eq!(update.verify_file(&path, &key), None);
+        update.version = "99.1.0".into();
+        update.asset_name = "other.dmg".into();
+        assert_eq!(update.verify_file(&path, &key), None);
+        update.asset_name = "Insen-99.1.0-arm64.dmg".into();
+        std::fs::write(&path, b"bad").unwrap();
+        update.hash = sha256_hex(b"bad");
+        assert_eq!(update.verify_file(&path, &key), None);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

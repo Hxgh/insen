@@ -7,40 +7,47 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.3.3; empty uses v<Cargo version>-build.<run>)"
+        description: "Release tag (e.g. v0.3.4; leave empty for build checks)"
         required: false
         type: string
       publish_release:
-        description: "Create/update GitHub Release"
+        description: "Sign and publish a new GitHub Release"
         required: false
-        default: true
+        default: false
         type: boolean
 
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: true
+  group: "release-${{ inputs.tag || github.ref }}"
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  macos-release:
+  meta:
+    uses: Hxgh/tauri-kit/.github/workflows/release-meta.yml@82b5a4bfa43be79dbcf8797b85fbd19f2bf57b8f
+    with:
+      config_path: release.config.json
+      tag: ${{ inputs.tag || '' }}
+      publish_release: ${{ inputs.publish_release || false }}
+
+  macos-build:
+    needs: meta
     name: macOS 14+ (Apple Silicon)
     runs-on: macos-15
     timeout-minutes: 30
     permissions:
-      contents: write
+      contents: read
     env:
       NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
     steps:
       - name: Check out source
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           package-manager-cache: false
@@ -54,65 +61,6 @@ jobs:
           trap 'rm -rf "$archive_dir"' EXIT
           git archive HEAD | tar -x -C "$archive_dir"
           node scripts/check-public.mjs --tree "$archive_dir"
-
-      - name: Compute release metadata
-        id: info
-        shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
-          EVENT_NAME: ${{ github.event_name }}
-          RUN_NUMBER: ${{ github.run_number }}
-        run: |
-          set -euo pipefail
-          pkg_ver="$(plutil -extract version raw apps/desk/src-tauri/tauri.conf.json)"
-          if [[ "$EVENT_NAME" == "push" ]]; then
-            tag="$REF_NAME"
-          elif [[ -n "$INPUT_TAG" ]]; then
-            tag="$INPUT_TAG"
-          else
-            tag="v${pkg_ver}-build.${RUN_NUMBER}"
-          fi
-          version="${tag#v}"
-          bundle_version=""
-          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            bundle_version="$version"
-          fi
-          prerelease="false"
-          if [[ "$tag" == *-* ]]; then
-            prerelease="true"
-          fi
-          {
-            echo "tag=$tag"
-            echo "version=$version"
-            echo "pkg_version=$pkg_ver"
-            echo "bundle_version=$bundle_version"
-            echo "prerelease=$prerelease"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Validate version files match release tag
-        if: steps.info.outputs.bundle_version != ''
-        shell: bash
-        env:
-          EXPECTED: ${{ steps.info.outputs.bundle_version }}
-        run: |
-          set -euo pipefail
-          for manifest in Cargo.toml apps/desk/src-tauri/Cargo.toml; do
-            actual="$(awk -F'"' '/^version =/{print $2; exit}' "$manifest")"
-            if [[ "$actual" != "$EXPECTED" ]]; then
-              echo "::error::$manifest version is $actual, expected $EXPECTED (bump all version files and lockfiles before tagging)"
-              exit 1
-            fi
-          done
-          for manifest in apps/desk/src-tauri/tauri.conf.json apps/desk/package.json apps/core/Info.plist; do
-            key=version
-            [[ "$manifest" != *.plist ]] || key=CFBundleShortVersionString
-            actual="$(plutil -extract "$key" raw "$manifest")"
-            if [[ "$actual" != "$EXPECTED" ]]; then
-              echo "::error::$manifest $key is $actual, expected $EXPECTED (bump all version files and lockfiles before tagging)"
-              exit 1
-            fi
-          done
 
       - name: Install pnpm
         run: npm install --global pnpm@11.24.0
@@ -132,6 +80,7 @@ jobs:
 
       - name: Build macOS app & DMG
         env:
+          VERSION: ${{ needs.meta.outputs.version }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_SIGN_ID: ${{ secrets.APPLE_SIGN_ID }}
           APPLE_INSTALLER_SIGN_ID: ${{ secrets.APPLE_INSTALLER_SIGN_ID }}
@@ -141,7 +90,21 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ -n "$APPLE_SIGN_ID" && -n "$APPLE_CERT_P12_BASE64" && -n "$APPLE_CERT_PASSWORD" ]]; then
+          signing=0
+          notarization=0
+          for value in "$APPLE_SIGN_ID" "$APPLE_CERT_P12_BASE64" "$APPLE_CERT_PASSWORD"; do
+            if [[ -n "$value" ]]; then signing=$((signing + 1)); fi
+          done
+          for value in "$APPLE_TEAM_ID" "$APPLE_ID" "$APPLE_APP_PASSWORD"; do
+            if [[ -n "$value" ]]; then notarization=$((notarization + 1)); fi
+          done
+          if [[ "$signing" == 0 && "$notarization" == 0 && -z "$APPLE_INSTALLER_SIGN_ID" ]]; then
+            suffix=-unsigned
+            args=(--skip-frontend --unsigned)
+          elif [[ "$signing" == 3 && "$APPLE_SIGN_ID" != "-" && ( "$notarization" == 0 || "$notarization" == 3 ) ]]; then
+            suffix=""
+            args=(--skip-frontend)
+            if [[ "$notarization" == 3 ]]; then args+=(--notarize); fi
             keychain="$RUNNER_TEMP/signing.keychain-db"
             kc_pass="$(openssl rand -base64 24)"
             p12="$RUNNER_TEMP/cert.p12"
@@ -156,9 +119,19 @@ jobs:
             if [[ -n "$APPLE_INSTALLER_SIGN_ID" ]]; then
               export INSTALLER_SIGN_IDENTITY="$APPLE_INSTALLER_SIGN_ID"
             fi
-            bash scripts/build-macos.sh --skip-frontend --out-dir dist-release
           else
-            bash scripts/build-macos.sh --skip-frontend --unsigned --out-dir dist-release
+            echo "::error::Apple signing and notarization each require all three credentials or none. Notarization and installer signing require app signing."
+            exit 1
+          fi
+          pkg_version="$(plutil -extract version raw apps/desk/src-tauri/tauri.conf.json)"
+          bash scripts/build-macos.sh --out-dir dist-release "${args[@]}"
+          rm -rf dist-release/Insen.app dist-release/Insen.driver
+          rm -f dist-release/latest.json dist-release/SHA256SUMS.txt
+          dmg="dist-release/Insen-${pkg_version}-arm64${suffix}.dmg"
+          files=(dist-release/*)
+          [[ ${#files[@]} == 1 && -s "$dmg" && "${files[0]}" == "$dmg" ]]
+          if [[ "$VERSION" != "$pkg_version" ]]; then
+            mv "$dmg" "dist-release/Insen-${VERSION}-arm64${suffix}.dmg"
           fi
 
       - name: Cleanup temporary keychain
@@ -167,62 +140,26 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/cert.p12"
 
-      - name: Generate checksums, latest.json & release body
-        env:
-          TAG: ${{ steps.info.outputs.tag }}
-          PKG_VERSION: ${{ steps.info.outputs.pkg_version }}
-          REPO_FULL: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          rm -rf dist-release/Insen.app dist-release/Insen.driver
-
-          dmg_path="$(find dist-release -maxdepth 1 -type f -name "Insen-${PKG_VERSION}-arm64*.dmg" | head -n 1)"
-          if [[ -z "$dmg_path" ]]; then
-            echo "::error::Missing DMG artifact in dist-release"
-            exit 1
-          fi
-          asset_name="$(basename "$dmg_path")"
-
-          prev_tag="$(git tag -l 'v*' --merged HEAD --sort=-v:refname | grep -Fxv "$TAG" | head -n 1 || true)"
-          if [[ -n "$prev_tag" ]]; then
-            changelog="$(git log --no-merges --pretty=format:'- %s' "${prev_tag}..HEAD" | head -n 40 || true)"
-          else
-            changelog="$(git log --no-merges --pretty=format:'- %s' -n 20 || true)"
-          fi
-          if [[ -z "$changelog" ]]; then
-            changelog="- Initial release"
-          fi
-
-          GITHUB_REPOSITORY="$REPO_FULL" \
-          RELEASE_TAG="$TAG" \
-          RELEASE_NOTES="$changelog" \
-            node scripts/manifest.mjs --out-dir dist-release --asset "$asset_name" --version "$PKG_VERSION"
-
-          (cd dist-release && shasum -a 256 -c SHA256SUMS.txt)
-
-          printf '%s\n' \
-            "### Downloads" \
-            "" \
-            "- **macOS 14+ (Apple Silicon)**: \`${asset_name}\`" \
-            "" \
-            "Verify checksums against \`SHA256SUMS.txt\`." \
-            "" \
-            "## What's Changed" \
-            "$changelog" \
-            > release-notes.md
-
       - name: Upload macOS release artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-macos-arm64
-          path: dist-release/*
+          path: dist-release/*.dmg
+          if-no-files-found: error
 
-      - name: Publish GitHub Release
-        if: github.event_name == 'push' || inputs.publish_release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        with:
-          tag_name: ${{ steps.info.outputs.tag }}
-          name: ${{ steps.info.outputs.tag }}
-          prerelease: ${{ steps.info.outputs.prerelease }}
-          body_path: release-notes.md
-          files: dist-release/*
+  finalize:
+    name: Sign, Attest & Publish
+    needs: [meta, macos-build]
+    if: needs.meta.outputs.publish_release == 'true'
+    uses: Hxgh/tauri-kit/.github/workflows/release-finalize.yml@82b5a4bfa43be79dbcf8797b85fbd19f2bf57b8f
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    with:
+      config_path: "release.config.json"
+      tag: ${{ needs.meta.outputs.tag }}
+      version: ${{ needs.meta.outputs.version }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}

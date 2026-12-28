@@ -1,8 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  bindDialogBackdropClose,
   formatBytes,
   formatShortDate,
+  formatVersionTransition,
   getUpdatePercent,
   isActionableUpdateState,
   renderReleaseNotes,
@@ -145,6 +147,10 @@ export function setupUpdates(options: SetupUpdatesOptions): UpdatesController {
 
   function renderModal() {
     const u = state;
+    closeX.hidden = closeX.disabled = u.status === "installing";
+    const next = "version" in u ? u.version : null;
+    badgeEl.hidden = !next;
+    if (next) badgeEl.textContent = formatVersionTransition(u.status === "available" ? u.current : currentVersion, next);
     linkBtn.onclick = () => options.openExternal(releaseUrlFor(u));
 
     if (u.status === "downloading" && bodyEl.dataset.mode === "downloading") {
@@ -168,7 +174,6 @@ export function setupUpdates(options: SetupUpdatesOptions): UpdatesController {
     }
 
     bodyEl.dataset.mode = u.status;
-    badgeEl.hidden = true;
     metaEl.textContent = "";
     bodyEl.replaceChildren();
     actionsEl.replaceChildren();
@@ -218,8 +223,6 @@ export function setupUpdates(options: SetupUpdatesOptions): UpdatesController {
 
     if (u.status === "available") {
       titleEl.textContent = "发现新版本";
-      badgeEl.textContent = `v${u.version}`;
-      badgeEl.hidden = false;
       metaEl.textContent = [formatShortDate(u.pub_date), formatBytes(u.total)].filter(Boolean).join(" · ");
       const notes = document.createElement("div");
       notes.className = "kit-notes";
@@ -237,8 +240,6 @@ export function setupUpdates(options: SetupUpdatesOptions): UpdatesController {
     if (u.status === "downloading" || u.status === "paused") {
       const isPaused = u.status === "paused";
       titleEl.textContent = isPaused ? "下载已暂停" : "正在下载更新";
-      badgeEl.textContent = `v${u.version}`;
-      badgeEl.hidden = false;
       const pct = getUpdatePercent(u);
       const box = document.createElement("div");
       box.className = "kit-progress-box";
@@ -278,8 +279,6 @@ export function setupUpdates(options: SetupUpdatesOptions): UpdatesController {
 
     if (u.status === "ready") {
       titleEl.textContent = "更新已就绪";
-      badgeEl.textContent = `v${u.version}`;
-      badgeEl.hidden = false;
       metaEl.textContent = [formatShortDate(u.pub_date), formatBytes(u.size)].filter(Boolean).join(" · ");
       const warn = document.createElement("div");
       warn.className = "kit-notice";
@@ -298,10 +297,18 @@ export function setupUpdates(options: SetupUpdatesOptions): UpdatesController {
       return;
     }
 
-    if (u.status === "installing" || u.status === "restart_required") {
+    if (u.status === "restart_required") {
+      titleEl.textContent = "需要重启应声";
+      const notice = document.createElement("div");
+      notice.className = "kit-notice";
+      notice.textContent = "请先停止收音，从菜单栏退出应声，再重新打开以使用新版本。";
+      bodyEl.append(notice);
+      actionsEl.append(makeBtn("关闭", "primary", () => modal.close()));
+      return;
+    }
+
+    if (u.status === "installing") {
       titleEl.textContent = "正在打开安装包…";
-      badgeEl.textContent = `v${u.version}`;
-      badgeEl.hidden = false;
       const box = document.createElement("div");
       box.className = "kit-progress-box";
       const track = document.createElement("div");
@@ -315,10 +322,6 @@ export function setupUpdates(options: SetupUpdatesOptions): UpdatesController {
     }
 
     titleEl.textContent = "更新遇到问题";
-    if (u.version) {
-      badgeEl.textContent = `v${u.version}`;
-      badgeEl.hidden = false;
-    }
     const errBox = document.createElement("div");
     errBox.className = "kit-notice";
     errBox.dataset.tone = "error";
@@ -339,7 +342,8 @@ export function setupUpdates(options: SetupUpdatesOptions): UpdatesController {
     const u = state;
     const actionable = isActionableUpdateState(u);
     trigger.hidden = !actionable;
-    trigger.classList.remove("is-ready", "is-error", "is-paused");
+    trigger.classList.remove("is-ready", "is-error", "is-paused", "is-indeterminate", "is-installing");
+    ringFill.style.strokeDashoffset = "";
     ringSvg.toggleAttribute("hidden", true);
     dot.hidden = true;
 
@@ -359,13 +363,13 @@ export function setupUpdates(options: SetupUpdatesOptions): UpdatesController {
       dot.hidden = false;
     } else if (u.status === "downloading") {
       const pct = getUpdatePercent(u);
+      ringSvg.toggleAttribute("hidden", false);
       if (pct !== null) {
-        ringSvg.toggleAttribute("hidden", false);
         ringFill.style.strokeDashoffset = String(RING_CIRC * (1 - pct / 100));
         headline = `正在下载更新 ${pct}%`;
         subDetail = `正在下载 ${pct}%`;
       } else {
-        dot.hidden = false;
+        trigger.classList.add("is-indeterminate");
         headline = "正在下载更新";
         subDetail = `正在下载 ${formatBytes(u.downloaded) || "…"}`;
       }
@@ -387,8 +391,16 @@ export function setupUpdates(options: SetupUpdatesOptions): UpdatesController {
       headline = `v${u.version} 更新已就绪`;
       const size = formatBytes(u.size);
       subDetail = size ? `v${u.version} 已就绪 · ${size}` : `v${u.version} 已就绪`;
-    } else if (u.status === "installing" || u.status === "restart_required") {
+    } else if (u.status === "installing") {
+      trigger.classList.add("is-installing");
+      ringSvg.toggleAttribute("hidden", false);
       headline = "正在打开安装包…";
+      subDetail = headline;
+    } else if (u.status === "restart_required") {
+      trigger.classList.add("is-ready");
+      ringSvg.toggleAttribute("hidden", false);
+      ringFill.style.strokeDashoffset = "0";
+      headline = "需要重启应声";
       subDetail = headline;
     } else if (u.status === "error") {
       trigger.classList.add("is-error");
@@ -412,7 +424,9 @@ export function setupUpdates(options: SetupUpdatesOptions): UpdatesController {
     if (state.status === "idle") void triggerCheck(true);
     else openModal();
   };
-  closeX.onclick = () => modal.close();
+  const canClose = () => state.status !== "installing";
+  const unbindClose = bindDialogBackdropClose(modal, canClose);
+  closeX.onclick = () => { if (canClose()) modal.close(); };
 
   const stopLifecycle = startUpdateLifecycle<UpdateState>({
     getState: () => invoke<UpdateState>("get_update_state"),
@@ -435,6 +449,7 @@ export function setupUpdates(options: SetupUpdatesOptions): UpdatesController {
       renderState();
     },
     dispose() {
+      unbindClose();
       stopLifecycle();
     },
   };

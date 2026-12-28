@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "slug": "insen",
+  "minisign": "required",
+  "pubkeyPath": "apps/desk/src-tauri/update.key.pub",
+  "versionFiles": [
+    { "type": "cargo_toml", "path": "Cargo.toml", "section": "workspace.package" },
+    { "type": "cargo_lock", "path": "Cargo.lock", "packages": ["insen-core"] },
+    { "type": "cargo_toml", "path": "apps/desk/src-tauri/Cargo.toml", "section": "package" },
+    { "type": "cargo_lock", "path": "apps/desk/src-tauri/Cargo.lock", "packages": ["insen-core", "insen-desk"] },
+    { "type": "json", "path": "apps/desk/src-tauri/tauri.conf.json" },
+    { "type": "json", "path": "apps/desk/package.json" },
+    { "type": "plist", "path": "apps/core/Info.plist" }
+  ],
+  "artifacts": [
+    {
+      "pattern": "Insen-{version}-arm64.dmg",
+      "platformKeys": ["darwin-aarch64-dmg"],
+      "flavorGroup": "macos", "flavor": "signed", "minisign": true
+    },
+    {
+      "pattern": "Insen-{version}-arm64-unsigned.dmg",
+      "platformKeys": ["darwin-aarch64-unsigned-dmg"],
+      "flavorGroup": "macos", "flavor": "unsigned", "minisign": true
+    }
+  ]
+}

@@ -91,6 +91,7 @@ pub fn unified_with_options(
     Ok(())
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn refresh(window: &tauri::WebviewWindow) {
     #[cfg(not(target_os = "macos"))]
     let _ = window;
@@ -111,6 +112,7 @@ pub fn refresh(window: &tauri::WebviewWindow) {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn open_url(url: &str) -> Result<(), String> {
     let trimmed = url.trim();
     if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {

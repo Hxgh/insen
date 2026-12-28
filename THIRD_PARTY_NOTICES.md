@@ -7,6 +7,14 @@
 - 小米、Xiaomi、NFC 标识和输入法名称仅用于标明设备或兼容性。2 Pro 的交互示意图根据[小米官方产品页](https://www.mi.com/xiaomi-bluetooth-remote-2-pro)的外形和尺寸独立绘制，不分发官网照片。应声由社区独立维护。商标权由相应权利人保留。
 - Rust 和前端依赖分别由根目录及设置端 Cargo.lock、pnpm-lock.yaml 固定。分发时须随附实际引入的第三方许可文本。
 
+## 更新验签
+
+[minisign-verify](https://crates.io/crates/minisign-verify)（MIT）和 [base64](https://crates.io/crates/base64)（MIT 或 Apache-2.0，此处选 MIT）适用下方 MIT 条款。
+
+Copyright (c) 2019-2026 Frank Denis
+
+Copyright (c) 2025 Alice Maz, Marshall Pierce
+
 ## Fesen
 
 MIT License

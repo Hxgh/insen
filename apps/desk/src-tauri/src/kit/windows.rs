@@ -211,7 +211,7 @@ mod run_key {
             unsafe { RegCloseKey(hkey) };
             return None;
         }
-        let mut buf = vec![0u16; (bytes as usize + 1) / 2];
+        let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
         let query_val = unsafe {
             RegQueryValueExW(
                 hkey,
@@ -390,6 +390,14 @@ mod snap_impl {
         attach_children(raw_hwnd);
     }
 
+    fn lookup_state(hwnd: HWND) -> Option<Arc<SnapState>> {
+        registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(hwnd as isize))
+            .cloned()
+    }
+
     pub(super) fn sync_rect(
         window: &tauri::WebviewWindow,
         visible: bool,
@@ -405,11 +413,7 @@ mod snap_impl {
         let raw_hwnd = hwnd.0 as HWND;
         attach_children(raw_hwnd);
 
-        let state = {
-            let map = registry().lock().unwrap_or_else(|e| e.into_inner());
-            map.get(&(raw_hwnd as isize)).cloned()
-        };
-        let Some(state) = state else {
+        let Some(state) = lookup_state(raw_hwnd) else {
             return;
         };
         let mut emit_clear = false;
@@ -524,19 +528,14 @@ mod snap_impl {
             }
             WM_NCMOUSEMOVE => {
                 let on_max = wparam as u32 == HTMAXBUTTON;
-                if let Some(state) = registry()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&(hwnd as isize))
-                    .cloned()
-                {
-                    let mut changed = None;
-                    if let Ok(mut inner) = state.inner.lock() {
-                        if inner.hover != on_max {
+                if let Some(state) = lookup_state(hwnd) {
+                    let changed = match state.inner.lock() {
+                        Ok(mut inner) if inner.hover != on_max => {
                             inner.hover = on_max;
-                            changed = Some((inner.hover, inner.active));
+                            Some((inner.hover, inner.active))
                         }
-                    }
+                        _ => None,
+                    };
                     if on_max {
                         let mut tme = TRACKMOUSEEVENT {
                             cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -555,12 +554,7 @@ mod snap_impl {
             }
             WM_NCLBUTTONDOWN => {
                 if wparam as u32 == HTMAXBUTTON {
-                    if let Some(state) = registry()
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(&(hwnd as isize))
-                        .cloned()
-                    {
+                    if let Some(state) = lookup_state(hwnd) {
                         if let Ok(mut inner) = state.inner.lock() {
                             inner.hover = true;
                             inner.active = true;
@@ -577,12 +571,7 @@ mod snap_impl {
             }
             WM_NCLBUTTONUP => {
                 let on_max = wparam as u32 == HTMAXBUTTON;
-                if let Some(state) = registry()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&(hwnd as isize))
-                    .cloned()
-                {
+                if let Some(state) = lookup_state(hwnd) {
                     let mut was_active = false;
                     if let Ok(mut inner) = state.inner.lock() {
                         was_active = inner.active;
@@ -619,22 +608,17 @@ mod snap_impl {
     }
 
     fn clear_state(hwnd: HWND) {
-        let state = registry()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&(hwnd as isize))
-            .cloned();
-        let Some(state) = state else {
+        let Some(state) = lookup_state(hwnd) else {
             return;
         };
-        let mut emit_clear = false;
-        if let Ok(mut inner) = state.inner.lock() {
-            if inner.hover || inner.active {
+        let emit_clear = match state.inner.lock() {
+            Ok(mut inner) if inner.hover || inner.active => {
                 inner.hover = false;
                 inner.active = false;
-                emit_clear = true;
+                true
             }
-        }
+            _ => false,
+        };
         if emit_clear {
             emit_state(&state, false, false);
         }

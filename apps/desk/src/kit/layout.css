@@ -147,6 +147,11 @@ html.is-fullscreen .kit-bar[data-mac]::before { display: none; }
 }
 .kit-update-btn.is-ready .kit-update-ring-fill { stroke: var(--kit-text); }
 .kit-update-btn.is-paused .kit-update-ring-fill { stroke: var(--kit-muted); }
+.kit-update-btn.is-indeterminate .kit-update-ring-fill,
+.kit-update-btn.is-installing .kit-update-ring-fill {
+  stroke-dasharray: 20 44.403;
+  stroke-dashoffset: 0;
+}
 .kit-update-dot {
   position: absolute;
   top: 4px;
@@ -480,11 +485,12 @@ html.is-fullscreen .kit-bar[data-mac]::before { display: none; }
   border: 1px solid var(--kit-edge);
   border-radius: 7px;
   overflow: hidden;
-  transition: border-color var(--kit-dur) var(--kit-ease), box-shadow var(--kit-dur) var(--kit-ease);
+  transition: border-color var(--kit-dur) var(--kit-ease), outline-color var(--kit-dur) var(--kit-ease);
 }
 .kit-actions.is-recording {
   border-color: var(--kit-text);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--kit-text) 16%, transparent);
+  outline: 2px solid color-mix(in srgb, var(--kit-text) 22%, transparent);
+  outline-offset: -1px;
 }
 .kit-actions .kit-recorder {
   display: flex;
@@ -625,12 +631,15 @@ html.is-fullscreen .kit-bar[data-mac]::before { display: none; }
 
 @keyframes kit-in { from { transform: translateY(2px); } }
 @keyframes kit-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
+@keyframes kit-ring-spin { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
 @media (prefers-reduced-motion: no-preference) {
   .kit-dialog[open] { animation: kit-in 140ms var(--kit-ease); }
   .kit-menu:not([hidden]) { animation: kit-in 160ms var(--kit-ease); transform-origin: top right; }
+  .kit-update-btn.is-indeterminate .kit-update-ring,
+  .kit-update-btn.is-installing .kit-update-ring { animation: kit-ring-spin 1.1s linear infinite; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .kit-dialog *, .kit-dialog *::before, .kit-menu { transition: none !important; animation: none !important; }
+  .kit-bar *, .kit-bar *::before, .kit-dialog *, .kit-dialog *::before, .kit-menu { transition: none !important; animation: none !important; }
 }
 @media (max-width: 767px) {
   .kit-content { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
