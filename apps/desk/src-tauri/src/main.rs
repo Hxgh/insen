@@ -718,7 +718,7 @@ fn main() {
                 set_header,
                 reset_window,
                 open_url,
-                update::get_update_state,
+                update::update_state,
                 update::check_update,
                 update::download_update,
                 update::pause_update,

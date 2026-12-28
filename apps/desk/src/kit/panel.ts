@@ -380,7 +380,10 @@ export interface UpdateStateLike {
   total?: number | null;
   downloadedBytes?: number | null;
   totalBytes?: number | null;
+  speed_bps?: number | null;
 }
+
+export const UPDATE_RING_CIRCUMFERENCE = 64.403;
 
 export function isActionableUpdateState(u: UpdateStateLike | null | undefined): boolean {
   const status = u?.status;
@@ -393,6 +396,11 @@ export function isActionableUpdateState(u: UpdateStateLike | null | undefined): 
     || (status === "error" && u?.stage !== "check");
 }
 
+export function shouldAutoCloseUpdateModal(u: UpdateStateLike | null | undefined): boolean {
+  const status = u?.status;
+  return !status || status === "idle" || status === "up_to_date";
+}
+
 export function getUpdatePercent(u: UpdateStateLike | null | undefined): number | null {
   const status = u?.status;
   if (status === "ready" || status === "installing" || status === "restart_required") return 100;
@@ -401,6 +409,139 @@ export function getUpdatePercent(u: UpdateStateLike | null | undefined): number 
   const done = u?.downloaded ?? u?.downloadedBytes ?? 0;
   if (typeof total !== "number" || !Number.isFinite(total) || total <= 0) return null;
   return Math.min(100, Math.max(0, Math.round((Math.max(0, done) / total) * 100)));
+}
+
+export type UpdateTriggerTone =
+  | "idle"
+  | "available"
+  | "downloading"
+  | "paused"
+  | "ready"
+  | "installing"
+  | "restart_required"
+  | "error";
+
+export interface UpdateTriggerState {
+  visible: boolean;
+  tone: UpdateTriggerTone;
+  percent: number | null;
+  showRing: boolean;
+  ringDasharray: string;
+  ringOffset: number;
+  spinning: boolean;
+  showDot: boolean;
+}
+
+export function describeUpdateTrigger(u: UpdateStateLike | null | undefined): UpdateTriggerState {
+  const visible = isActionableUpdateState(u);
+  const percent = getUpdatePercent(u);
+  const full = String(UPDATE_RING_CIRCUMFERENCE);
+  if (!visible || !u?.status) {
+    return {
+      visible: false,
+      tone: "idle",
+      percent: null,
+      showRing: false,
+      ringDasharray: full,
+      ringOffset: UPDATE_RING_CIRCUMFERENCE,
+      spinning: false,
+      showDot: false,
+    };
+  }
+  const status = u.status;
+  if (status === "available") {
+    return {
+      visible: true,
+      tone: "available",
+      percent: null,
+      showRing: false,
+      ringDasharray: full,
+      ringOffset: UPDATE_RING_CIRCUMFERENCE,
+      spinning: false,
+      showDot: true,
+    };
+  }
+  if (status === "downloading") {
+    const spinning = percent === null;
+    return {
+      visible: true,
+      tone: "downloading",
+      percent,
+      showRing: true,
+      ringDasharray: spinning ? "20 44.403" : full,
+      ringOffset: spinning ? 0 : UPDATE_RING_CIRCUMFERENCE * (1 - percent / 100),
+      spinning,
+      showDot: false,
+    };
+  }
+  if (status === "paused") {
+    const showRing = percent !== null;
+    return {
+      visible: true,
+      tone: "paused",
+      percent,
+      showRing,
+      ringDasharray: full,
+      ringOffset: showRing ? UPDATE_RING_CIRCUMFERENCE * (1 - percent / 100) : UPDATE_RING_CIRCUMFERENCE,
+      spinning: false,
+      showDot: !showRing,
+    };
+  }
+  if (status === "ready" || status === "restart_required") {
+    return {
+      visible: true,
+      tone: status,
+      percent: 100,
+      showRing: true,
+      ringDasharray: full,
+      ringOffset: 0,
+      spinning: false,
+      showDot: false,
+    };
+  }
+  if (status === "installing") {
+    return {
+      visible: true,
+      tone: "installing",
+      percent: 100,
+      showRing: true,
+      ringDasharray: "20 44.403",
+      ringOffset: 0,
+      spinning: true,
+      showDot: false,
+    };
+  }
+  return {
+    visible: true,
+    tone: "error",
+    percent: null,
+    showRing: false,
+    ringDasharray: full,
+    ringOffset: UPDATE_RING_CIRCUMFERENCE,
+    spinning: false,
+    showDot: true,
+  };
+}
+
+export interface UpdateProgressDisplay {
+  percent: number | null;
+  transferred: string;
+  speed: string;
+  detail: string;
+}
+
+export function formatUpdateProgress(u: UpdateStateLike | null | undefined): UpdateProgressDisplay {
+  const percent = getUpdatePercent(u);
+  const done = u?.downloaded ?? u?.downloadedBytes ?? 0;
+  const total = u?.total ?? u?.totalBytes;
+  const doneText = formatBytes(done) || "0 B";
+  const totalText = formatBytes(total);
+  const transferred = totalText ? `${doneText} / ${totalText}` : doneText;
+  const speed = u?.status === "downloading" && typeof u.speed_bps === "number" && u.speed_bps > 0
+    ? `${formatBytes(u.speed_bps)}/s`
+    : "";
+  const detail = [percent !== null ? `${percent}%` : "", transferred, speed].filter(Boolean).join(" · ");
+  return { percent, transferred, speed, detail };
 }
 
 export function shouldRecheckUpdate(

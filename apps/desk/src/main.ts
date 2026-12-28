@@ -4,8 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./styles/app.css";
-import { sections } from "./kit/panel";
-import { applyHeaderStyle, applyTheme, resolveHeaderStyle, type HeaderStyle, type ThemeMode } from "./kit/settings";
+import { bindDialogBackdropClose, sections } from "./kit/panel";
+import { applyHeaderStyle, applyTheme, resolveHeaderStyle, watchSystemTheme, type HeaderStyle, type ThemeMode } from "./kit/settings";
 import { setupWindow, windows } from "./window";
 import { setupBindings, type Mapping, type MappingCommand } from "./bindings";
 import { setupView } from "./view";
@@ -183,14 +183,12 @@ headerSelect.onchange = () => {
     .catch(err => showToast(String(err)));
 };
 
-if (typeof matchMedia === "function") {
-  const media = matchMedia("(prefers-color-scheme: dark)");
-  media.addEventListener("change", () => {
-    if (uiPrefs.theme === "system") applyTheme("system");
-  });
-}
+const stopSystemTheme = watchSystemTheme(() => {
+  if (uiPrefs.theme === "system") applyTheme("system");
+});
 
 const stopSections = sections(panel);
+const stopPanelBackdrop = bindDialogBackdropClose(panel);
 el("open").onclick = () => {
   if (!panel.open) panel.showModal();
   const scroller = panel.querySelector<HTMLElement>(".kit-scroll");
@@ -525,6 +523,8 @@ window.addEventListener("pagehide", () => {
   remoteView.dispose();
   stopWindow();
   stopSections();
+  stopPanelBackdrop();
+  stopSystemTheme();
   updatesCtrl.dispose();
   void stopSizeListen.then(unlisten => unlisten()).catch(() => {});
   void stopStatusListen?.then(unlisten => unlisten()).catch(() => {});

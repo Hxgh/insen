@@ -812,9 +812,7 @@ fn emit_state(app: &AppHandle, state: &UpdateState) {
 }
 
 #[tauri::command]
-pub async fn get_update_state(
-    state: State<'_, Updater>,
-) -> std::result::Result<UpdateState, String> {
+pub async fn update_state(state: State<'_, Updater>) -> std::result::Result<UpdateState, String> {
     Ok(state.inner.lock().await.state.clone())
 }
 

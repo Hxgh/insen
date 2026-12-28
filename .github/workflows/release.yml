@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   meta:
-    uses: Hxgh/tauri-kit/.github/workflows/release-meta.yml@82b5a4bfa43be79dbcf8797b85fbd19f2bf57b8f
+    uses: Hxgh/tauri-kit/.github/workflows/release-meta.yml@9098aec9999d3d09d60320c29d162d179efb5914
     with:
       config_path: release.config.json
       tag: ${{ inputs.tag || '' }}
@@ -151,7 +151,7 @@ jobs:
     name: Sign, Attest & Publish
     needs: [meta, macos-build]
     if: needs.meta.outputs.publish_release == 'true'
-    uses: Hxgh/tauri-kit/.github/workflows/release-finalize.yml@82b5a4bfa43be79dbcf8797b85fbd19f2bf57b8f
+    uses: Hxgh/tauri-kit/.github/workflows/release-finalize.yml@9098aec9999d3d09d60320c29d162d179efb5914
     permissions:
       contents: write
       id-token: write

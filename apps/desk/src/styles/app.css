@@ -426,9 +426,6 @@ main .link:not(:disabled):hover, #voiceHelp:hover, #reset:hover { color: var(--k
   min-width: 200px;
   max-width: 280px;
   transform-origin: bottom left;
-  box-shadow:
-    0 12px 32px light-dark(rgb(0 0 0 / .11), rgb(0 0 0 / .56)),
-    0 2px 6px light-dark(rgb(0 0 0 / .05), rgb(0 0 0 / .30));
 }
 #actions:not([hidden]) {
   animation: menu-pop 180ms var(--kit-ease);
