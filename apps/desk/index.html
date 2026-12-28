@@ -178,6 +178,10 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/></svg>
             <span>常规</span>
           </button>
+          <button type="button" data-section="sec-window">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M14 4v4"/><path d="M18 4v4"/><path d="M2 8h20"/></svg>
+            <span>窗口</span>
+          </button>
           <button type="button" data-section="sec-keys">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></svg>
             <span>按键</span>
@@ -197,15 +201,6 @@
             <h2>常规</h2>
             <div class="kit-group">
               <div class="kit-row">
-                <label for="gain">麦克风增益</label>
-                <div class="gain">
-                  <span class="gain-wrap">
-                    <input id="gain" type="range" min="0" max="400" step="5" value="100" disabled />
-                  </span>
-                  <output for="gain" id="gainValue" class="kit-value">100%</output>
-                </div>
-              </div>
-              <div class="kit-row">
                 <div>
                   <div>外观</div>
                   <p>切换浅色、深色或随系统变化</p>
@@ -219,6 +214,21 @@
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
                 </div>
               </div>
+              <div class="kit-row">
+                <label for="gain">麦克风增益</label>
+                <div class="gain">
+                  <span class="gain-wrap">
+                    <input id="gain" type="range" min="0" max="400" step="5" value="100" disabled />
+                  </span>
+                  <output for="gain" id="gainValue" class="kit-value">100%</output>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section id="sec-window">
+            <h2>窗口</h2>
+            <div class="kit-group">
               <div class="kit-row">
                 <div>
                   <div>顶栏高度</div>
