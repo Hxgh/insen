@@ -172,6 +172,257 @@ pub fn reconcile_run_key(
     false
 }
 
+/// Returns true when Windows taskbar uses the light system theme.
+#[cfg(windows)]
+pub fn taskbar_is_light() -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+
+    let key: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+        .encode_utf16()
+        .collect();
+    let value: Vec<u16> = "SystemUsesLightTheme\0".encode_utf16().collect();
+    let mut data: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let err = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut data as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    err == 0 && data != 0
+}
+
+#[cfg(not(windows))]
+pub fn taskbar_is_light() -> bool {
+    false
+}
+
+/// Returns the system small-icon pixel size clamped to 16..=64 for Windows tray rendering.
+#[cfg(windows)]
+pub fn tray_icon_size() -> usize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+
+    let raw = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    if raw <= 0 {
+        32
+    } else {
+        (raw as usize).clamp(16, 64)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn tray_icon_size() -> usize {
+    32
+}
+
+/// True when an RGBA buffer has visible pixels and every visible pixel is pure black (`#000000`).
+pub fn is_monochrome_black_rgba(rgba: &[u8]) -> bool {
+    if rgba.is_empty() || !rgba.len().is_multiple_of(4) {
+        return false;
+    }
+    let mut saw_visible = false;
+    for px in rgba.chunks_exact(4) {
+        if px[3] > 0 {
+            saw_visible = true;
+            if px[0] != 0 || px[1] != 0 || px[2] != 0 {
+                return false;
+            }
+        }
+    }
+    saw_visible
+}
+
+/// Area-resamples a monochrome template RGBA mask and tints it for the taskbar theme.
+pub fn tint_tray_template(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    light_taskbar: bool,
+    target_size: usize,
+) -> Vec<u8> {
+    let sz = target_size.clamp(16, 64);
+    let mut out = vec![0u8; sz * sz * 4];
+    if width == 0 || height == 0 || rgba.len() < (width as usize) * (height as usize) * 4 {
+        return out;
+    }
+    let rgb = if light_taskbar {
+        [17u8, 19u8, 21u8]
+    } else {
+        [248u8, 250u8, 252u8]
+    };
+    let sw = width as f32;
+    let sh = height as f32;
+    let scale_x = sw / sz as f32;
+    let scale_y = sh / sz as f32;
+    let cell_area = scale_x * scale_y;
+    for dy in 0..sz {
+        let sy0 = dy as f32 * scale_y;
+        let sy1 = sy0 + scale_y;
+        let iy0 = sy0.floor() as usize;
+        let iy1 = (sy1.ceil() as usize).min(height as usize);
+        for dx in 0..sz {
+            let sx0 = dx as f32 * scale_x;
+            let sx1 = sx0 + scale_x;
+            let ix0 = sx0.floor() as usize;
+            let ix1 = (sx1.ceil() as usize).min(width as usize);
+            let mut sum = 0.0f32;
+            for sy in iy0..iy1 {
+                let oy = (sy1.min((sy + 1) as f32) - sy0.max(sy as f32)).max(0.0);
+                let row_off = sy * width as usize;
+                for sx in ix0..ix1 {
+                    let ox = (sx1.min((sx + 1) as f32) - sx0.max(sx as f32)).max(0.0);
+                    let a = rgba[(row_off + sx) * 4 + 3] as f32;
+                    sum += a * ox * oy;
+                }
+            }
+            let a = (sum / cell_area).round().clamp(0.0, 255.0) as u8;
+            if a == 0 {
+                continue;
+            }
+            let i = (dy * sz + dx) * 4;
+            out[i] = rgb[0];
+            out[i + 1] = rgb[1];
+            out[i + 2] = rgb[2];
+            out[i + 3] = a;
+        }
+    }
+    out
+}
+
+/// Registers a callback invoked when Windows taskbar theme or display metrics change.
+#[cfg(windows)]
+pub fn watch_taskbar_theme<F: Fn() + Send + 'static>(on_change: F) {
+    tray_theme_watch::register(Box::new(on_change));
+}
+
+#[cfg(not(windows))]
+pub fn watch_taskbar_theme<F: Fn() + Send + 'static>(_on_change: F) {}
+
+#[cfg(windows)]
+mod tray_theme_watch {
+    use std::sync::{Mutex, OnceLock};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, RegisterClassW,
+        TranslateMessage, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    type Callback = Box<dyn Fn() + Send>;
+
+    struct WatchState {
+        last: (bool, usize),
+        callbacks: Vec<Callback>,
+    }
+
+    fn state() -> &'static Mutex<WatchState> {
+        static STATE: OnceLock<Mutex<WatchState>> = OnceLock::new();
+        STATE.get_or_init(|| {
+            Mutex::new(WatchState {
+                last: (super::taskbar_is_light(), super::tray_icon_size()),
+                callbacks: Vec::new(),
+            })
+        })
+    }
+
+    pub(super) fn register(callback: Callback) {
+        static STARTED: OnceLock<()> = OnceLock::new();
+        if let Ok(mut guard) = state().lock() {
+            guard.callbacks.push(callback);
+        }
+        STARTED.get_or_init(|| {
+            let _ = std::thread::Builder::new()
+                .name("kit-tray-theme".to_owned())
+                .spawn(run_loop);
+        });
+    }
+
+    fn is_immersive_color_change(lparam: LPARAM) -> bool {
+        if lparam == 0 {
+            return true;
+        }
+        let target: &[u8] = b"immersivecolorset";
+        let ptr = lparam as *const u16;
+        for (i, &expected) in target.iter().enumerate() {
+            let ch = unsafe { *ptr.add(i) };
+            if ch == 0 || ch > 0x7f || (ch as u8).to_ascii_lowercase() != expected {
+                return false;
+            }
+        }
+        unsafe { *ptr.add(target.len()) == 0 }
+    }
+
+    fn notify_if_changed() {
+        let current = (super::taskbar_is_light(), super::tray_icon_size());
+        let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
+        if guard.last == current {
+            return;
+        }
+        guard.last = current;
+        for cb in &guard.callbacks {
+            cb();
+        }
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_SETTINGCHANGE if is_immersive_color_change(lparam) => {
+                notify_if_changed();
+            }
+            WM_DISPLAYCHANGE => {
+                notify_if_changed();
+            }
+            _ => {}
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    fn run_loop() {
+        let class_name: Vec<u16> = "TauriKitTrayThemeWatcher\0".encode_utf16().collect();
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: std::ptr::null_mut(),
+            lpszClassName: class_name.as_ptr(),
+            ..WNDCLASSW::default()
+        };
+        unsafe {
+            let _ = RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class_name.as_ptr(),
+                class_name.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            if hwnd.is_null() {
+                return;
+            }
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 mod run_key {
     use windows_sys::Win32::System::Registry::{

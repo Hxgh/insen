@@ -80,12 +80,7 @@ main {
   height: 22px;
   margin-bottom: -10px;
   border-radius: 50%;
-  background: radial-gradient(
-    ellipse at center,
-    light-dark(rgb(0 0 0 / .15), rgb(0 0 0 / .58)) 0%,
-    light-dark(rgb(0 0 0 / .05), rgb(0 0 0 / .22)) 52%,
-    transparent 74%
-  );
+  display: none;
   filter: blur(6px);
   pointer-events: none;
   opacity: var(--so, .72);
@@ -147,8 +142,7 @@ main {
   padding: 6px 10px;
   border-radius: 10px;
   border: 1px solid var(--kit-border);
-  background: color-mix(in srgb, var(--kit-card) 88%, transparent);
-  box-shadow: 0 4px 16px light-dark(rgb(0 0 0 / .06), rgb(0 0 0 / .36));
+  background: var(--kit-card);
   color: var(--kit-muted);
   transform: translateY(-50%);
   pointer-events: none;
@@ -162,7 +156,6 @@ main {
   padding: 8px 13px;
   border-color: var(--kit-edge);
   background: var(--kit-card);
-  box-shadow: 0 8px 24px light-dark(rgb(0 0 0 / .09), rgb(0 0 0 / .46));
 }
 #stage[data-scene="press"] #peek .symbol { width: 30px; height: 30px; }
 #stage[data-scene="press"] #peek kbd { font-size: 17px; line-height: 30px; min-width: 30px; }
@@ -221,8 +214,7 @@ main {
   border-radius: 6px;
   color: var(--kit-text);
   background: var(--kit-soft);
-  border: 1px solid color-mix(in srgb, var(--kit-edge) 72%, transparent);
-  box-shadow: 0 1px 0 var(--kit-edge);
+  border: 1px solid var(--kit-edge);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -252,10 +244,6 @@ main {
   border: 1px solid var(--kit-edge);
   border-radius: 13px;
   background: var(--kit-card);
-  box-shadow:
-    0 14px 34px light-dark(rgb(0 0 0 / .09), rgb(0 0 0 / .52)),
-    0 2px 6px light-dark(rgb(0 0 0 / .05), rgb(0 0 0 / .28)),
-    inset 0 1px 0 light-dark(rgb(255 255 255 / .7), rgb(255 255 255 / .05));
   animation: reveal 260ms var(--kit-ease);
 }
 #stage[data-scene="left"] #editor { left: auto; right: 50%; --travel: 12px; }
@@ -282,13 +270,13 @@ main {
   color: var(--kit-muted);
   font-size: 13px;
   border-radius: 5px;
-  transition: color var(--kit-dur), background-color var(--kit-dur), box-shadow var(--kit-dur);
+  transition: color var(--kit-dur), background-color var(--kit-dur);
 }
 #mode input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; }
 #mode label:has(:checked) {
   color: var(--kit-text);
   background: light-dark(var(--kit-card), var(--kit-edge));
-  box-shadow: 0 1px 2px light-dark(rgb(0 0 0 / .08), rgb(0 0 0 / .35));
+  border: 1px solid var(--kit-edge);
 }
 #mode label:has(:enabled):hover { color: var(--kit-text); }
 #recorder {
@@ -299,16 +287,17 @@ main {
   background: var(--kit-subtle);
   font-size: 14px;
   min-width: 0;
-  transition: border-color var(--kit-dur), box-shadow var(--kit-dur), background-color var(--kit-dur);
+  transition: border-color var(--kit-dur), background-color var(--kit-dur);
 }
 #recorder.recording {
   border-color: var(--kit-text);
   background: var(--kit-card);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--kit-text) 12%, transparent);
+  outline: 1px solid var(--kit-text);
+  outline-offset: 1px;
   animation: record-pulse 1.8s ease-in-out infinite;
 }
 @keyframes record-pulse {
-  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--kit-text) 6%, transparent); }
+  50% { outline-color: color-mix(in srgb, var(--kit-text) 45%, transparent); }
 }
 .recording #capture:focus { outline: none; }
 #fn { padding: 6px; white-space: nowrap; }
@@ -326,7 +315,6 @@ main {
 #capture kbd {
   border: 1px solid var(--kit-edge);
   background: var(--kit-bg);
-  box-shadow: 0 1px 0 var(--kit-edge);
   border-radius: 6px;
   font: 500 13.5px/22px -apple-system, system-ui, sans-serif;
   min-width: 26px;
@@ -459,13 +447,11 @@ main .link:not(:disabled):hover, #voiceHelp:hover, #reset:hover { color: var(--k
   height: 6px;
   border-radius: 50%;
   background: currentColor;
-  box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 42%, transparent);
-  animation: live-pulse 1.6s ease-out infinite;
+  animation: live-pulse 1.6s ease-in-out infinite;
 }
 @keyframes live-pulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 45%, transparent); }
-  75% { box-shadow: 0 0 0 6px transparent; }
-  100% { box-shadow: 0 0 0 6px transparent; }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.42; }
 }
 #state.warn { color: var(--kit-warn); }
 #state:not(:empty) ~ *, #detail:not([hidden]) ~ :is(#driver, #blocked), #driver:not([hidden]) ~ #blocked { display: none; }
@@ -512,7 +498,6 @@ main .link:not(:disabled):hover, #voiceHelp:hover, #reset:hover { color: var(--k
   width: 12px;
   border-radius: 50%;
   background: var(--kit-text);
-  box-shadow: 0 1px 3px light-dark(rgb(0 0 0 / .24), rgb(0 0 0 / .6));
   transition: transform 150ms cubic-bezier(0.34, 1.42, 0.64, 1);
 }
 #gain:enabled:hover::-webkit-slider-thumb { transform: scale(1.1); }
