@@ -2,7 +2,7 @@
   "window.rs": "c355fb784a76deede7dc5ae72d2443c0e5048ce52faabecf9ded3675de3feb62",
   "updater.rs": "a9572662331382121cc96c07a95e2e8ed727b88631c76089490c31883bc7838e",
   "macos.rs": "816679e2a3f40b19001739b4aa35dabe69eafa79c8a822ea9d8e226e259e6596",
-  "windows.rs": "6abd7de196fe3a861c7c3c5e4dc89cb55eb49ab3f93bc2ea8ea775c1d9bf825f",
+  "windows.rs": "17f30507ab4a8b90ecc0ebc7eee969a2f3e7ff4b082b998bac4685c7c97ab6bb",
   "LICENSE": "8bedc6c719389d3672832153f5e2b40ba425c27c491ab12604993070a2a867fa",
   "lifecycle.rs": "e1fc053bd326829a4657ecacf5661ff0dc72593469c3d588aef68d248c9d0e11",
   "update_verify.rs": "cc8ceb22457550135dcb0f1930b067b81ffb4d157a941b6a01ca75bb4fbb0afd"
