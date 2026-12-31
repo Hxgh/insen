@@ -76,7 +76,7 @@ html.is-fullscreen .kit-bar[data-mac]::before { display: none; }
   background: var(--kit-soft);
   color: var(--kit-tb-color, var(--kit-text));
   cursor: pointer;
-  transition: background var(--kit-dur) var(--kit-ease), border-color var(--kit-dur) var(--kit-ease), color var(--kit-dur) var(--kit-ease);
+  transition: background var(--kit-dur) var(--kit-ease), border-color var(--kit-dur) var(--kit-ease), color var(--kit-dur) var(--kit-ease), transform 100ms var(--kit-ease);
 }
 .kit-bar .kit-icon-btn:hover:not(:disabled),
 .kit-toolbar > button:hover:not(:disabled) {
@@ -96,8 +96,8 @@ html.is-fullscreen .kit-bar[data-mac]::before { display: none; }
   background: transparent;
   color: var(--kit-tb-color, var(--kit-muted));
 }
-.kit-bar .kit-icon-btn.ghost:is(:hover:not(:disabled), [aria-expanded="true"]),
-:root[data-header="compact"] .kit-bar :is(.kit-icon-btn, .kit-toolbar > button):not(.solid):is(:hover:not(:disabled), [aria-expanded="true"]) {
+.kit-bar .kit-icon-btn.ghost:is(:hover:not(:disabled), [aria-expanded="true"], [aria-pressed="true"], .is-active),
+:root[data-header="compact"] .kit-bar :is(.kit-icon-btn, .kit-toolbar > button):not(.solid):is(:hover:not(:disabled), [aria-expanded="true"], [aria-pressed="true"], .is-active) {
   --kit-dot-ring: var(--kit-soft);
   background: var(--kit-soft);
   border-color: transparent;
@@ -217,9 +217,13 @@ html.is-fullscreen .kit-bar[data-mac]::before { display: none; }
 :root[data-header="compact"] .kit-bar { gap: 6px; }
 :root[data-header="compact"] .kit-bar[data-win] { padding: 0 0 0 14px; }
 :root[data-header="compact"] .kit-bar[data-mac]::before { height: 14px; }
+:root[data-header="compact"] .kit-bar-sep { height: 14px; }
+:root[data-header="compact"] .kit-win-controls { margin-left: 4px; }
+:root[data-header="compact"] .kit-win-controls::before { height: 14px; }
+:root[data-header="compact"] .kit-brand { gap: 6px; }
 :root[data-header="compact"] .kit-toolbar { gap: 3px; }
 :root[data-header="compact"] .kit-brand svg { width: 18px; height: 18px; }
-:root[data-header="compact"] .kit-brand strong { font-size: 13.5px; }
+:root[data-header="compact"] .kit-brand strong { font-size: 13px; font-weight: 600; }
 :root[data-header="compact"] .kit-bar .kit-icon-btn,
 :root[data-header="compact"] .kit-toolbar > button { border-radius: 6px; }
 :root[data-header="compact"] .kit-bar .kit-icon-btn svg:not(.kit-update-ring),
