@@ -6,6 +6,7 @@ import {
   formatBytes,
   formatShortDate,
   formatUpdateProgress,
+  formatUpdateTrustLine,
   formatVersionTransition,
   isActionableUpdateState,
   renderReleaseNotes,
@@ -211,7 +212,7 @@ export function setupUpdates(options: SetupUpdatesOptions): UpdatesController {
 
     if (u.status === "available") {
       titleEl.textContent = "发现新版本";
-      metaEl.textContent = [formatShortDate(u.pub_date), formatBytes(u.total)].filter(Boolean).join(" · ");
+      metaEl.textContent = [formatShortDate(u.pub_date), formatBytes(u.total), formatUpdateTrustLine({ license: "MIT", minisign: "required", locale: "zh-CN" })].filter(Boolean).join(" · ");
       const notes = document.createElement("div");
       notes.className = "kit-notes";
       renderReleaseNotes(notes, u.notes, "本次发布未附带更新说明。");
@@ -260,7 +261,7 @@ export function setupUpdates(options: SetupUpdatesOptions): UpdatesController {
 
     if (u.status === "ready") {
       titleEl.textContent = "更新已就绪";
-      metaEl.textContent = [formatShortDate(u.pub_date), formatBytes(u.size)].filter(Boolean).join(" · ");
+      metaEl.textContent = [formatShortDate(u.pub_date), formatBytes(u.size), formatUpdateTrustLine({ license: "MIT", minisign: "required", locale: "zh-CN" })].filter(Boolean).join(" · ");
       const warn = document.createElement("div");
       warn.className = "kit-notice";
       warn.dataset.tone = "warn";

@@ -544,6 +544,75 @@ export function formatUpdateProgress(u: UpdateStateLike | null | undefined): Upd
   return { percent, transferred, speed, detail };
 }
 
+export interface UpdateTrustLineOptions {
+  license?: string;
+  minisign?: "required" | "optional" | "verified" | "none";
+  sha256?: boolean;
+  locale?: string;
+}
+
+export function formatUpdateTrustLine(options: UpdateTrustLineOptions = {}): string {
+  const isZh = String(options.locale ?? "en").toLowerCase().startsWith("zh");
+  const parts: string[] = [];
+  const license = (options.license ?? "MIT").trim();
+  if (license) parts.push(isZh ? `${license} 开源` : `${license} open source`);
+  if (options.sha256 !== false) parts.push("SHA-256");
+  const sig = options.minisign;
+  if (sig === "required" || sig === "verified") {
+    parts.push(isZh ? "Minisign 验签" : "Minisign verified");
+  } else if (sig === "optional") {
+    parts.push(isZh ? "可选 Minisign" : "Optional Minisign");
+  }
+  return parts.join(" · ");
+}
+
+export interface AutoInstallTracker {
+  arm: () => void;
+  disarm: () => void;
+  isArmed: () => boolean;
+  shouldTriggerInstall: (u: UpdateStateLike | null | undefined) => boolean;
+}
+
+export function createAutoInstallTracker(): AutoInstallTracker {
+  let armed = false;
+  let triggered = false;
+  return {
+    arm() {
+      armed = true;
+      triggered = false;
+    },
+    disarm() {
+      armed = false;
+      triggered = false;
+    },
+    isArmed() {
+      return armed;
+    },
+    shouldTriggerInstall(u) {
+      if (!armed) return false;
+      const status = u?.status;
+      if (
+        status === "paused"
+        || status === "error"
+        || status === "idle"
+        || status === "up_to_date"
+        || status === "installing"
+        || status === "restart_required"
+      ) {
+        armed = false;
+        triggered = false;
+        return false;
+      }
+      if (status === "ready" && !triggered) {
+        triggered = true;
+        armed = false;
+        return true;
+      }
+      return false;
+    },
+  };
+}
+
 export function shouldRecheckUpdate(
   lastCheckedAtMs: number,
   nowMs = Date.now(),

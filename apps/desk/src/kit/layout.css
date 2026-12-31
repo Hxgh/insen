@@ -217,14 +217,20 @@ html.is-fullscreen .kit-bar[data-mac]::before { display: none; }
 :root[data-header="compact"] .kit-bar { gap: 6px; }
 :root[data-header="compact"] .kit-bar[data-win] { padding: 0 0 0 14px; }
 :root[data-header="compact"] .kit-bar[data-mac]::before { height: 14px; }
-:root[data-header="compact"] .kit-toolbar { gap: 5px; }
+:root[data-header="compact"] .kit-toolbar { gap: 3px; }
 :root[data-header="compact"] .kit-brand svg { width: 18px; height: 18px; }
 :root[data-header="compact"] .kit-brand strong { font-size: 13.5px; }
 :root[data-header="compact"] .kit-bar .kit-icon-btn,
 :root[data-header="compact"] .kit-toolbar > button { border-radius: 6px; }
 :root[data-header="compact"] .kit-bar .kit-icon-btn svg:not(.kit-update-ring),
-:root[data-header="compact"] .kit-toolbar > button svg:not(.kit-update-ring) { width: 15px; height: 15px; }
+:root[data-header="compact"] .kit-toolbar > button svg:not(.kit-update-ring) { width: 14px; height: 14px; }
 :root[data-header="compact"] .kit-update-dot { top: 3px; right: 3px; width: 5.5px; height: 5.5px; }
+@media (prefers-reduced-motion: no-preference) {
+  .kit-bar .kit-icon-btn:active:not(:disabled):not([aria-haspopup]),
+  .kit-toolbar > button:active:not(:disabled):not([aria-haspopup]) {
+    transform: scale(0.97);
+  }
+}
 
 @media (max-width: 600px) {
   :root { --kit-bar-pad: 12px; }

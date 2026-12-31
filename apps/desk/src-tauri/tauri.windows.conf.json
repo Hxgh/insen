@@ -13,5 +13,13 @@
       "decorations": false
     }]
   },
-  "bundle": { "icon": ["icons/icon.ico"] }
+  "bundle": {
+    "icon": ["icons/icon.ico"],
+    "windows": {
+      "nsis": {
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false
+      }
+    }
+  }
 }
