@@ -163,7 +163,7 @@ export function formatShortcutParts(shortcut: string | null | undefined, isMac =
   if (!raw) return [];
   return raw.split("+").map(s => s.trim()).filter(Boolean).map(token => {
     const u = token.toUpperCase();
-    if (u === "COMMANDORCONTROL" || u === "CMDORCTRL" || u === "COMMANDORCTRL" || u === "CMDORCONTROL") {
+    if (u === "COMMANDORCONTROL" || u === "CMDORCTRL") {
       return isMac ? "⌘" : "Ctrl";
     }
     if (u === "SUPER" || u === "COMMAND" || u === "CMD" || u === "META") return isMac ? "⌘" : "Win";
@@ -294,7 +294,8 @@ export function setupWindowChrome(
     if (!maxBtn || !bridge.syncSnapButton) return;
     const r = maxBtn.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
-    let visible = !document.hidden && r.width > 0 && r.height > 0 && !document.querySelector("dialog[open]");
+    let visible = !document.hidden && r.width > 0 && r.height > 0
+      && !document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], [role="dialog"][data-state="open"]');
     if (visible) {
       const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       visible = !!hit && (hit === maxBtn || maxBtn.contains(hit));
@@ -322,8 +323,31 @@ export function setupWindowChrome(
   const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
   ro?.observe(bar);
   if (maxBtn) ro?.observe(maxBtn);
-  const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(schedule) : null;
-  document.querySelectorAll("dialog").forEach(d => mo?.observe(d, { attributes: true, attributeFilter: ["open"] }));
+  const dialogSel = 'dialog, [role="dialog"]';
+  const hasDialogNode = (node: Node) => node.nodeType === 1 && (
+    (node as Element).matches(dialogSel) || !!(node as Element).querySelector(dialogSel)
+  );
+  const mo = typeof MutationObserver !== "undefined"
+    ? new MutationObserver(records => {
+      for (const rec of records) {
+        if (rec.type === "attributes") {
+          const el = rec.target as Element;
+          if (el === root || el.matches?.(dialogSel)) { schedule(); return; }
+        } else {
+          for (const node of Array.from(rec.addedNodes)) if (hasDialogNode(node)) { schedule(); return; }
+          for (const node of Array.from(rec.removedNodes)) if (hasDialogNode(node)) { schedule(); return; }
+        }
+      }
+    })
+    : null;
+  if (document.body) {
+    mo?.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["open", "data-state", "aria-modal"],
+    });
+  }
   mo?.observe(root, { attributes: true, attributeFilter: ["data-header"] });
   window.addEventListener("resize", schedule, { signal: ac.signal });
   document.addEventListener("visibilitychange", schedule, { signal: ac.signal });
@@ -645,6 +669,7 @@ export function startUpdateLifecycle<T extends UpdateStateLike>(
   let seq = 0;
   let current: T | null = null;
   let lastCheckAtMs = 0;
+  let inFlightCheck = false;
   const bootedAtMs = Date.now();
   const unsubs: Array<() => void> = [];
 
@@ -668,7 +693,7 @@ export function startUpdateLifecycle<T extends UpdateStateLike>(
   };
 
   const runSilentCheck = () => {
-    if (disposed) return;
+    if (disposed || inFlightCheck) return;
     const status = current?.status;
     if (
       status === "checking"
@@ -679,12 +704,14 @@ export function startUpdateLifecycle<T extends UpdateStateLike>(
       || status === "restart_required"
     ) return;
     const seenSeq = seq;
+    inFlightCheck = true;
     lastCheckAtMs = Date.now();
-    void options.check(true)
+    void Promise.resolve(options.check(true))
       .then(next => {
         if (!disposed && next && seq === seenSeq) apply(next);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => { inFlightCheck = false; });
   };
 
   void Promise.resolve(options.subscribe(apply)).then(fn => {
@@ -773,38 +800,71 @@ export function renderReleaseNotes(container: HTMLElement, raw: string | null | 
     return;
   }
   const appendInline = (parent: HTMLElement, text: string) => {
-    for (const part of text.split(/(`[^`]+`)/g)) {
+    for (const part of text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g)) {
       if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
         const code = document.createElement("code");
         code.textContent = part.slice(1, -1);
         parent.append(code);
+      } else if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
+        const strong = document.createElement("strong");
+        strong.textContent = part.slice(2, -2);
+        parent.append(strong);
       } else if (part) {
         parent.append(document.createTextNode(part));
       }
     }
   };
-  let list: HTMLUListElement | null = null;
-  const flush = () => { if (list) { container.append(list); list = null; } };
+  let list: HTMLUListElement | HTMLOListElement | null = null;
+  let listKind: "ul" | "ol" | null = null;
+  let codeLines: string[] | null = null;
+  const flushList = () => { if (list) { container.append(list); list = null; listKind = null; } };
+  const flushCode = () => {
+    if (codeLines === null) return;
+    const pre = document.createElement("pre");
+    const code = document.createElement("code");
+    code.textContent = codeLines.join("\n");
+    pre.append(code);
+    container.append(pre);
+    codeLines = null;
+  };
+  const flush = () => { flushList(); flushCode(); };
   for (const line of clean.split("\n")) {
     const t = line.trim();
-    if (!t) { flush(); continue; }
+    if (t.startsWith("```")) {
+      if (codeLines === null) { flushList(); codeLines = []; }
+      else flushCode();
+      continue;
+    }
+    if (codeLines !== null) {
+      codeLines.push(line);
+      continue;
+    }
+    if (!t) { flushList(); continue; }
     const h = t.match(/^#{1,4}\s+(.+)$/);
     if (h?.[1]) {
-      flush();
+      flushList();
       const el = document.createElement("h3");
       el.textContent = h[1];
       container.append(el);
       continue;
     }
-    const b = t.match(/^[-*]\s+(.+)$/);
-    if (b?.[1]) {
-      if (!list) list = document.createElement("ul");
+    const ul = t.match(/^[-*]\s+(.+)$/);
+    if (ul?.[1]) {
+      if (!list || listKind !== "ul") { flushList(); list = document.createElement("ul"); listKind = "ul"; }
       const li = document.createElement("li");
-      appendInline(li, b[1]);
+      appendInline(li, ul[1]);
       list.append(li);
       continue;
     }
-    flush();
+    const ol = t.match(/^\d+[.)]\s+(.+)$/);
+    if (ol?.[1]) {
+      if (!list || listKind !== "ol") { flushList(); list = document.createElement("ol"); listKind = "ol"; }
+      const li = document.createElement("li");
+      appendInline(li, ol[1]);
+      list.append(li);
+      continue;
+    }
+    flushList();
     const p = document.createElement("p");
     appendInline(p, t);
     container.append(p);

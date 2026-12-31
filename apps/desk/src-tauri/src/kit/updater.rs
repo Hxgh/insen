@@ -154,8 +154,10 @@ pub fn arch_match_score(name: &str, target_arch: &str) -> Option<u8> {
     let has_arm64 = contains_arch_token(&lower, "aarch64") || contains_arch_token(&lower, "arm64");
     let has_x64 = contains_arch_token(&lower, "x86_64")
         || contains_arch_token(&lower, "x64")
-        || contains_arch_token(&lower, "amd64")
-        || contains_arch_token(&lower, "x86");
+        || contains_arch_token(&lower, "amd64");
+    let has_x86_32 = contains_arch_token(&lower, "x86")
+        || contains_arch_token(&lower, "i686")
+        || contains_arch_token(&lower, "i386");
     let has_universal = contains_arch_token(&lower, "universal");
 
     match target_arch {
@@ -164,7 +166,7 @@ pub fn arch_match_score(name: &str, target_arch: &str) -> Option<u8> {
                 Some(3)
             } else if has_universal {
                 Some(2)
-            } else if has_x64 {
+            } else if has_x64 || has_x86_32 {
                 None
             } else {
                 Some(1)
@@ -175,7 +177,7 @@ pub fn arch_match_score(name: &str, target_arch: &str) -> Option<u8> {
                 Some(3)
             } else if has_universal {
                 Some(2)
-            } else if has_arm64 {
+            } else if has_arm64 || has_x86_32 {
                 None
             } else {
                 Some(1)
@@ -244,21 +246,55 @@ fn truncate_chars(text: String, max_chars: usize) -> String {
     }
 }
 
-pub fn clean_release_notes(raw: &str) -> String {
-    let normalized = raw.replace("\r\n", "\n");
+fn strip_html_comments_outside_fences(normalized: &str) -> String {
     let mut stripped = String::with_capacity(normalized.len());
-    let mut rest = normalized.as_str();
-    while let Some(start) = rest.find("<!--") {
-        stripped.push_str(&rest[..start]);
-        let after = &rest[start + 4..];
-        if let Some(end) = after.find("-->") {
-            rest = &after[end + 3..];
-        } else {
-            rest = "";
-            break;
+    let mut in_fence = false;
+    let mut in_comment = false;
+    for chunk in normalized.split_inclusive('\n') {
+        let line = chunk.strip_suffix('\n').unwrap_or(chunk);
+        let has_nl = chunk.ends_with('\n');
+        if !in_comment && line.trim().starts_with("```") {
+            in_fence = !in_fence;
+            stripped.push_str(chunk);
+            continue;
+        }
+        if in_fence {
+            stripped.push_str(chunk);
+            continue;
+        }
+        let mut rest = line;
+        loop {
+            if in_comment {
+                if let Some(end) = rest.find("-->") {
+                    rest = &rest[end + 3..];
+                    in_comment = false;
+                } else {
+                    break;
+                }
+            } else if let Some(start) = rest.find("<!--") {
+                stripped.push_str(&rest[..start]);
+                let after = &rest[start + 4..];
+                if let Some(end) = after.find("-->") {
+                    rest = &after[end + 3..];
+                } else {
+                    in_comment = true;
+                    break;
+                }
+            } else {
+                stripped.push_str(rest);
+                break;
+            }
+        }
+        if has_nl && !in_comment {
+            stripped.push('\n');
         }
     }
-    stripped.push_str(rest);
+    stripped
+}
+
+pub fn clean_release_notes(raw: &str) -> String {
+    let normalized = raw.replace("\r\n", "\n");
+    let stripped = strip_html_comments_outside_fences(&normalized);
 
     let mut out_lines: Vec<&str> = Vec::new();
     let mut blank_run = 0usize;
@@ -450,48 +486,171 @@ pub fn extract_notes_from_release_html(html: &str) -> String {
     clean_release_notes(&md)
 }
 
+fn has_class_token(tag_inner: &str, wanted: &str) -> bool {
+    let lower = tag_inner.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    while let Some(pos) = rest.find("class") {
+        let before_ok = pos == 0 || rest.as_bytes()[pos - 1].is_ascii_whitespace();
+        rest = &rest[pos + 5..];
+        if !before_ok {
+            continue;
+        }
+        let after = rest.trim_start();
+        let Some(after_eq) = after.strip_prefix('=') else {
+            continue;
+        };
+        let val = after_eq.trim_start();
+        let (quoted, _) = if let Some(stripped) = val.strip_prefix('"') {
+            (stripped.split('"').next().unwrap_or(""), true)
+        } else if let Some(stripped) = val.strip_prefix('\'') {
+            (stripped.split('\'').next().unwrap_or(""), true)
+        } else {
+            (val.split_whitespace().next().unwrap_or(""), false)
+        };
+        if quoted.split_whitespace().any(|tok| tok == wanted) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_div_open(lower: &str) -> bool {
+    lower.starts_with("div")
+        && (lower.len() == 3
+            || lower
+                .as_bytes()
+                .get(3)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/'))
+}
+
+fn is_div_close(lower: &str) -> bool {
+    lower.starts_with("/div")
+        && (lower.len() == 4
+            || lower
+                .as_bytes()
+                .get(4)
+                .is_some_and(|b| b.is_ascii_whitespace()))
+}
+
 fn extract_markdown_body_slice(html: &str) -> Option<&str> {
-    let marker = html.find("markdown-body")?;
-    let div_start = html[..marker].rfind("<div")?;
-    let open_end = div_start + html[div_start..].find('>')? + 1;
-    let mut depth = 1usize;
-    let mut pos = open_end;
+    let mut pos = 0usize;
+    let mut open_end: Option<usize> = None;
+    let mut depth = 0usize;
     while pos < html.len() {
         let Some(rel) = html[pos..].find('<') else {
             break;
         };
         let tag_pos = pos + rel;
         let rest = &html[tag_pos..];
+        if let Some(after_comment) = rest.strip_prefix("<!--") {
+            let Some(end_rel) = after_comment.find("-->") else {
+                break;
+            };
+            pos = tag_pos + 4 + end_rel + 3;
+            continue;
+        }
         let Some(gt_rel) = rest.find('>') else {
             break;
         };
         let tag_inner = &rest[1..gt_rel];
         let lower = tag_inner.trim_start().to_ascii_lowercase();
-        if lower.starts_with("div")
-            && (lower.len() == 3
-                || lower
-                    .as_bytes()
-                    .get(3)
-                    .is_some_and(|b| b.is_ascii_whitespace()))
-        {
+        let next_pos = tag_pos + gt_rel + 1;
+        if open_end.is_none() {
+            if lower.starts_with("script")
+                && (lower.len() == 6
+                    || lower
+                        .as_bytes()
+                        .get(6)
+                        .is_some_and(|b| b.is_ascii_whitespace()))
+            {
+                let lower_tail = html[next_pos..].to_ascii_lowercase();
+                if let Some(skip_to) = lower_tail.find("</script").and_then(|r| {
+                    html[next_pos + r..]
+                        .find('>')
+                        .map(|gt| next_pos + r + gt + 1)
+                }) {
+                    pos = skip_to;
+                    continue;
+                }
+                break;
+            }
+            if lower.starts_with("style")
+                && (lower.len() == 5
+                    || lower
+                        .as_bytes()
+                        .get(5)
+                        .is_some_and(|b| b.is_ascii_whitespace()))
+            {
+                let lower_tail = html[next_pos..].to_ascii_lowercase();
+                if let Some(skip_to) = lower_tail.find("</style").and_then(|r| {
+                    html[next_pos + r..]
+                        .find('>')
+                        .map(|gt| next_pos + r + gt + 1)
+                }) {
+                    pos = skip_to;
+                    continue;
+                }
+                break;
+            }
+            if is_div_open(&lower) && has_class_token(tag_inner, "markdown-body") {
+                open_end = Some(next_pos);
+                depth = 1;
+            }
+        } else if is_div_open(&lower) {
             depth += 1;
-        } else if lower.starts_with("/div") {
+        } else if is_div_close(&lower) {
             depth -= 1;
             if depth == 0 {
-                return Some(&html[open_end..tag_pos]);
+                return open_end.map(|start| &html[start..tag_pos]);
             }
         }
-        pos = tag_pos + gt_rel + 1;
+        pos = next_pos;
     }
     None
 }
 
 fn unescape_html_entities(raw: &str) -> String {
-    raw.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#x27;", "'")
-        .replace("&nbsp;", " ")
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let Some(semi) = after.find(';') else {
+            out.push('&');
+            rest = after;
+            continue;
+        };
+        if semi > 12 {
+            out.push('&');
+            rest = after;
+            continue;
+        }
+        let ent = &after[..semi];
+        let decoded = match ent {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some(' '),
+            _ => {
+                if let Some(hex) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X")) {
+                    u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+                } else if let Some(dec) = ent.strip_prefix('#') {
+                    dec.parse::<u32>().ok().and_then(char::from_u32)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(ch) = decoded {
+            out.push(ch);
+            rest = &after[semi + 1..];
+        } else {
+            out.push('&');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
 }

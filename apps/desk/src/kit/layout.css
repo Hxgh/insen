@@ -603,9 +603,11 @@ html.is-fullscreen .kit-bar[data-mac]::before { display: none; }
 .kit-notes h3 { font-size: 12px; font-weight: 600; margin: 8px 0 4px; }
 .kit-notes h3:first-child { margin-top: 0; }
 .kit-notes p { font-size: 12px; color: var(--kit-text); margin: 4px 0; }
-.kit-notes ul { margin: 4px 0; padding-left: 18px; }
+.kit-notes :is(ul, ol) { margin: 4px 0; padding-left: 18px; }
 .kit-notes li { margin: 2px 0; }
 .kit-notes code { padding: 1px 4px; border-radius: 4px; background: var(--kit-soft); border: 1px solid var(--kit-border); font: 11px var(--kit-mono); }
+.kit-notes pre { margin: 6px 0; padding: 8px 10px; border-radius: 6px; background: var(--kit-soft); border: 1px solid var(--kit-border); overflow-x: auto; font: 11px/1.45 var(--kit-mono); }
+.kit-notes pre code { padding: 0; border: 0; background: transparent; }
 .kit-modal > footer {
   display: flex;
   flex-wrap: wrap;

@@ -26,6 +26,9 @@ pub fn decode_minisign_signature(raw: &str) -> Result<MinisignSignature, String>
     if trimmed.is_empty() {
         return Err("Minisign signature cannot be empty".to_owned());
     }
+    if trimmed.len() > MAX_SIGNATURE_BYTES {
+        return Err("Minisign signature exceeds maximum allowed size".to_owned());
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(trimmed)
         .map_err(|e| format!("Invalid base64 Minisign signature: {e}"))?;
@@ -183,7 +186,7 @@ pub fn verify_file_sync(path: &Path, spec: VerifySpec<'_>) -> Result<u64, Verify
         use std::fmt::Write as _;
         let _ = write!(&mut hex, "{b:02x}");
     }
-    if hex != spec.expected_sha256 {
+    if !hex.eq_ignore_ascii_case(spec.expected_sha256.trim()) {
         return Err(VerifyErr::Invalid(
             "Update artifact failed SHA-256 verification".to_owned(),
         ));
@@ -248,7 +251,11 @@ mod tests {
 
     #[test]
     fn signed_file_requires_matching_content_size_and_signature() {
-        let path = std::env::temp_dir().join(format!("kit-verify-{}", std::process::id()));
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!("kit-verify-{}-{nonce}", std::process::id()));
         let key = decode_minisign_pubkey(TEST_MINISIGN_PUBKEY).unwrap();
         let mut payload = vec![b'T'; 128 * 1024];
         std::fs::write(&path, &payload).unwrap();

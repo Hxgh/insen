@@ -51,7 +51,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: Hxgh/tauri-kit
-          ref: 9531e3144255137afc35a746c520ee900abbbe41
+          ref: a3947e16d149da737f3d10a7075220155a44d720
           path: target/tauri-kit
           persist-credentials: false
 

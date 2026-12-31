@@ -137,3 +137,11 @@ svg.handset {
 #stage[data-scene="voice"] .inlet { fill: #ffffff; stroke: #ffffff; }
 #stage[data-scene="voice"] #remote { cursor: default; }
 .rotating [data-key]:not(.down) .feedback { opacity: 0; }
+
+@supports not (color: light-dark(#000, #fff)) {
+  #stage[data-scene="voice"] .inlet-halo { fill: #1a1a1a; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) #stage[data-scene="voice"] .inlet-halo { fill: #ffffff; }
+  }
+  :root[data-theme="dark"] #stage[data-scene="voice"] .inlet-halo { fill: #ffffff; }
+}

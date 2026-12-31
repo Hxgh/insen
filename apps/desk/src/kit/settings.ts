@@ -38,12 +38,19 @@ export function watchSystemTheme(onChange: (mode: "light" | "dark") => void): ()
   return () => media.removeListener?.(listener);
 }
 
-export function resolveHeaderStyle(mode: string | null | undefined): HeaderStyle {
-  return mode === "compact" ? "compact" : "standard";
+export function resolveHeaderStyle(
+  mode: string | null | undefined,
+  fallback: HeaderStyle = "standard",
+): HeaderStyle {
+  if (mode === "compact" || mode === "standard") return mode;
+  return fallback;
 }
 
-export function applyHeaderStyle(mode: string | null | undefined): HeaderStyle {
-  const style = resolveHeaderStyle(mode);
+export function applyHeaderStyle(
+  mode: string | null | undefined,
+  fallback: HeaderStyle = "standard",
+): HeaderStyle {
+  const style = resolveHeaderStyle(mode, fallback);
   if (typeof document !== "undefined") {
     document.documentElement.dataset.header = style;
   }

@@ -15,3 +15,19 @@
   --remote-key: light-dark(#303030, #181818);
   --remote-legend: #ffffff;
 }
+@supports not (color: light-dark(#000, #fff)) {
+  :root {
+    --remote-body: #e2e2e2;
+    --remote-key: #303030;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --remote-body: #696969;
+      --remote-key: #181818;
+    }
+  }
+  :root[data-theme="dark"] {
+    --remote-body: #696969;
+    --remote-key: #181818;
+  }
+}

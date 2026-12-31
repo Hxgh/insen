@@ -278,6 +278,13 @@ main {
   background: light-dark(var(--kit-card), var(--kit-edge));
   border: 1px solid var(--kit-edge);
 }
+@supports not (color: light-dark(#000, #fff)) {
+  #mode label:has(:checked) { background: var(--kit-card); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) #mode label:has(:checked) { background: var(--kit-edge); }
+  }
+  :root[data-theme="dark"] #mode label:has(:checked) { background: var(--kit-edge); }
+}
 #mode label:has(:enabled):hover { color: var(--kit-text); }
 #recorder {
   margin-top: 10px;
