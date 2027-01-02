@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  applyUpdateTrigger,
   bindDialogBackdropClose,
-  describeUpdateTrigger,
   formatBytes,
   formatShortDate,
   formatUpdateProgress,
@@ -324,17 +324,12 @@ export function setupUpdates(options: SetupUpdatesOptions): UpdatesController {
 
   function renderState() {
     const u = state;
-    const trig = describeUpdateTrigger(u);
-    trigger.hidden = !trig.visible;
-    trigger.classList.toggle("is-ready", trig.tone === "ready" || trig.tone === "restart_required");
-    trigger.classList.toggle("is-error", trig.tone === "error");
-    trigger.classList.toggle("is-paused", trig.tone === "paused");
-    trigger.classList.toggle("is-indeterminate", trig.tone === "downloading" && trig.spinning);
-    trigger.classList.toggle("is-installing", trig.tone === "installing");
-    ringSvg.toggleAttribute("hidden", !trig.showRing);
-    ringFill.setAttribute("stroke-dasharray", trig.ringDasharray);
-    ringFill.style.strokeDashoffset = trig.spinning ? "" : String(trig.ringOffset);
-    dot.hidden = !trig.showDot;
+    const trig = applyUpdateTrigger({
+      button: trigger,
+      ring: ringSvg,
+      ringFill,
+      dot,
+    }, u);
 
     let headline = "软件更新";
     let subDetail = "尚未检查更新";

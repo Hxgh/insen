@@ -547,6 +547,58 @@ export function describeUpdateTrigger(u: UpdateStateLike | null | undefined): Up
   };
 }
 
+export function getUpdateTriggerClasses(trig: UpdateTriggerState): string[] {
+  if (!trig.visible) return [];
+  const classes: string[] = [];
+  if (trig.tone === "available") classes.push("is-available");
+  else if (trig.tone === "downloading") classes.push("is-downloading");
+  else if (trig.tone === "paused") classes.push("is-paused");
+  else if (trig.tone === "ready" || trig.tone === "restart_required") classes.push("is-ready");
+  else if (trig.tone === "installing") classes.push("is-installing");
+  else if (trig.tone === "error") classes.push("is-error");
+  if (trig.tone === "downloading" && trig.spinning) classes.push("is-indeterminate");
+  if (trig.showRing) classes.push("has-ring");
+  return classes;
+}
+
+export interface UpdateTriggerElements {
+  button: HTMLElement;
+  ring?: Element | null;
+  ringFill?: Element | null;
+  dot?: HTMLElement | null;
+}
+
+export function applyUpdateTrigger(
+  elements: UpdateTriggerElements,
+  u: UpdateStateLike | null | undefined,
+): UpdateTriggerState {
+  const trig = describeUpdateTrigger(u);
+  const { button, ring, ringFill, dot } = elements;
+  button.hidden = !trig.visible;
+  button.classList.toggle("is-available", trig.tone === "available");
+  button.classList.toggle("is-downloading", trig.tone === "downloading");
+  button.classList.toggle("is-indeterminate", trig.tone === "downloading" && trig.spinning);
+  button.classList.toggle("is-paused", trig.tone === "paused");
+  button.classList.toggle("is-ready", trig.tone === "ready" || trig.tone === "restart_required");
+  button.classList.toggle("is-installing", trig.tone === "installing");
+  button.classList.toggle("is-error", trig.tone === "error");
+  button.classList.toggle("has-ring", trig.showRing);
+  if (ring) {
+    // SVGElement lacks HTMLElement.hidden; always toggle the content attribute.
+    ring.toggleAttribute("hidden", !trig.showRing);
+  }
+  if (ringFill) {
+    ringFill.setAttribute("stroke-dasharray", trig.ringDasharray);
+    ringFill.setAttribute("stroke-dashoffset", String(trig.ringOffset));
+    const styled = ringFill as Element & { style?: { strokeDashoffset?: string } };
+    if (styled.style) styled.style.strokeDashoffset = "";
+  }
+  if (dot) {
+    dot.hidden = !trig.showDot;
+  }
+  return trig;
+}
+
 export interface UpdateProgressDisplay {
   percent: number | null;
   transferred: string;
